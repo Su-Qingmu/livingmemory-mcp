@@ -41,6 +41,7 @@ M1.5 批次交付并合入主分支：**13 张可移植运行时表全部搬入�
 | 75a8893 | 合并 W1-migrate-ext（冲突 1 处，按语义裁决，见下） | 主架构师 |
 | f09ad68 | 集成修复：校验状态过滤缺陷 + 改写登记 + 生产路径端到端用例 + ADR/契约 A4 | 主架构师 |
 | 0f6be4f | M1.5 端到端验证脚本（61/61 PASS）+ resume 快照状态过滤缺陷修复 | 主架构师 |
+| bcb4320 / 3514b0a / 86444d7 | M1.5 统一报告 + 报告补记（脚本证据 / 第二处缺陷 / §10 决策请求） | 主架构师 |
 
 **合并冲突裁决**：`tests_new/contract/fakes_store.py` 两侧都向 `FakeDocumentStore` 增加了 `import_legacy_rows` / `rebuild_fts_table`。取 W3-ext 版本（主分支侧），理由：其实现是 W1 版本的**严格超集**（唯一键冲突整批回滚、FTS 按基表重建并返回索引行数、`legacy_table`/`fts_index` 只读访问器），W1 的简化实现会让已合并的 5 个契约层用例失败；W1 在该文件的全部贡献已被覆盖，无内容丢失。裁决理由写入合并提交信息。
 
@@ -173,7 +174,7 @@ W3-ext 的真库对账用例**不读**迁移报告的 JSON 视图：它是**库�
 | --- | --- |
 | `docs/standalone/architecture-decisions.md` | ADR-023 追加「契约澄清 A4」五条（验收口径收窄 / 改写只许在迁移工具层 / 校验须读全部状态 / 关系清单补齐 / 生产路径须有用例） |
 | `docs/standalone/ports-contract.md` | §11 追加「A4 澄清」四条（纯搬运语义 / 状态表标记由目标库决定 / 对账读取范围 / 冻结的关系对账清单） |
-| 本报告 | M1.5 批次统一证据 |
+| `tests_new/README.md` | 追加「M1.5 批次状态更正」小节；3 个 M1.5 skip 条件标记为**已生效（不再 skip）**；目录表补 `migration/` 包 |\n| `docs/standalone/implementation-roadmap.md` | 追加「M1.5 批次完成状态」小节，逐条给出上表 6 条验收条件的实际判定 |\n| `scripts/verify_standalone_m15.py` | 新增：M1.5 批次端到端集成验证脚本（61/61 PASS） |\n| 本报告 | M1.5 批次统一证据 |
 
 ## 9. 子代理与模型记录
 

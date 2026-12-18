@@ -266,6 +266,9 @@ class ImportStats:
     superseded_by_remapped: int = 0
     superseded_by_dangling: int = 0
     remap_failed: int = 0
+    #: legacy documents.id -> new memory id (used by the M1.5 runtime
+    #: tables, whose document references have to be remapped as well)
+    id_map: dict[int, int] = field(default_factory=dict)
     errors: list[RowError] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
@@ -310,12 +313,21 @@ class DocumentsImporter:
         if batch:
             yield batch
 
-    async def _preload_existing(self) -> dict[str, int]:
-        """doc_id -> memory_id snapshot of the target store (resume support)."""
+    async def _preload_existing(self) -> tuple[dict[str, int], dict[int, int]]:
+        """doc_id -> memory_id and legacy id -> memory_id snapshots (resume).
+
+        The legacy id is recovered from the metadata marker written during
+        the first import, so a resumed run can still remap the supersede
+        chain and the M1.5 runtime tables into the new id space.
+        """
         existing: dict[str, int] = {}
+        legacy_ids: dict[int, int] = {}
         async for doc in self._store.iterate(None):
             existing[doc.doc_id] = int(doc.memory_id)
-        return existing
+            legacy_id = doc.metadata.get("legacy_memory_id")
+            if isinstance(legacy_id, int) and not isinstance(legacy_id, bool):
+                legacy_ids[int(legacy_id)] = int(doc.memory_id)
+        return existing, legacy_ids
 
     def _record(self, stats: ImportStats, err: RowError) -> None:
         stats.errors.append(err)
@@ -399,8 +411,10 @@ class DocumentsImporter:
         if source_count is not None:
             stats.source_rows = int(source_count)
 
-        existing: dict[str, int] = await self._preload_existing() if resume else {}
-        id_map: dict[int, int] = {v: k for k, v in existing.items()}  # legacy->new (best effort)
+        if resume:
+            existing, id_map = await self._preload_existing()
+        else:
+            existing, id_map = {}, {}
         pending_remap: list[tuple[int, int, int | None, MemoryDoc]] = []
 
         for batch in self._iter_batches(rows, self._batch_size):
@@ -467,4 +481,5 @@ class DocumentsImporter:
                     pending_remap.append((int(row.id), mid, int(doc.superseded_by), doc))
 
         await self._remap_supersede_chain(pending_remap, id_map, stats)
+        stats.id_map = dict(id_map)
         return stats

@@ -169,3 +169,11 @@ DocumentStore.initialize() → DocumentStore.migrate() → VectorIndex.initializ
 **错误语义**：表/列未知、行宽不符 → InvalidRequestError；唯一键冲突 → ConflictError；busy/磁盘满 → TransientError；生命周期违规 → ClosedError。
 
 **所有权**：`livingmemory/ports/**` 仍由主架构师独占；实现落在 `livingmemory/storage/**`；测试落在 `tests_new/storage/**`（W1）与 `tests_new/{fixtures,parity,integration}/**`（W3）。
+
+### A3 澄清（2026-12-19，W3-ext 实测反馈后由主架构师补齐，追加式）
+
+针对 §11 的三处未明边界，现冻结如下（与 §11 并行生效，不覆盖上文）：
+
+1. **`rebuild_fts_table` 的行数口径**：索引行数 = **可索引行数**（默认按基表全部行索引，**不**按 status / expires_at 过滤）；返回值 = **当前索引总行数**。重复执行时表内行数**不得增长**（幂等），返回值仍为当前索引总行数。
+2. **`import_legacy_rows` 的列校验边界**：列必须存在于目标表 DDL（以 `PRAGMA table_info` 为准），未知列 → `InvalidRequestError`；行宽必须等于列数，否则 `InvalidRequestError`；普通 INSERT 不做 upsert，唯一键冲突 → `ConflictError` 且整体回滚。
+3. **迁移导入路径不得触发外键强制**：冻结 schema 的 ATOM_SCHEMA_STATEMENTS 含 `PRAGMA foreign_keys = ON`，但**迁移导入路径必须允许写入悬空引用**（老库本就存在指向已删文档的原子与图谱边）。悬空引用由迁移工具**逐条计数并写进报告**，不得在导入阶段拒绝，也不得静默丢弃。业务写路径是否启用 FK 另议。

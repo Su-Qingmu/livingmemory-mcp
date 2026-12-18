@@ -37,3 +37,22 @@
 2. **W2 不绕过 Port**：grep 门禁——ports/ 及上层目录禁止出现 sqlite3/aiosqlite/execute；违规即驳回。
 3. **W3 先测后改**：新测试目录与 worker 修改文件零交叉；集成用例在 W1/W2 产出后追加。
 4. **存储实现唯一**：任何第二套业务存储实现（例如另一处 SQLite 表访问）视为违规。
+
+---
+
+## 5. M1 第一批文件所有权（2026-12-18 主架构师冻结，补 §4）
+
+| 任务 | 分支 / worktree | 允许写入（独占） | 只读 | 禁止 |
+| --- | --- | --- | --- | --- |
+| 主架构师 | `standalone/mcp-service` | `livingmemory/ports/**`、`livingmemory/__init__.py`、`docs/standalone/**`、`.coveragerc` | — | 业务实现（M1 第一批交由 Worker） |
+| W1-core（Storage） | `m1/w1-storage` → `wt-w1-storage` | `livingmemory/storage/**`、`tests_new/storage/**` | `livingmemory/ports/**`、上游 `storage/**`（仅复制来源） | 改上游任何文件；改 ports；碰 vector/migrations |
+| W1-vector（FAISS） | `m1/w1-vector` → `wt-w1-vector` | `livingmemory/vector/**`、`tests_new/vector/**` | 同上 | 同上；不得改 storage 文件（用 DocumentStore.tx 写代际表） |
+| W1-migrate（迁移工具） | `m1/w1-migrate` → `wt-w1-migrate` | `livingmemory/migrations/**`、`scripts/migrate_legacy_db.py`、`tests_new/migration/**` | 同上 | 对源库任何写操作（源库必须只读）；原地迁移 |
+| W3（测试与回归） | `m1/w3-testing` → `wt-w3-testing` | `tests_new/{contract,integration,parity,regression,eval,fixtures}/**`、`.github/workflows/**`（仅新增 standalone workflow） | 全部 | 改上游 `tests/**`、`pytest.ini` 的既有语义、任何 `livingmemory/**` 业务代码 |
+| MCP Spike | `m1/mcp-spike` → `wt-mcp-spike` | `docs/standalone/spikes/**`、`spikes/mcp_sdk_v2/**` | 全部 | 实现正式 MCP Server；改 `livingmemory/**` |
+
+补充规则：
+1. 上游 `tests/**` 与 `pytest.ini` 的 `testpaths = tests` **不得改变**（原插件测试收集面保持恒定）；standalone 测试用独立配置（`tests_new/pytest.ini` + `-c`）运行。
+2. `.coveragerc` 已由主架构师加 omit（`livingmemory/*`、`tests_new/*`），保证原 84% 门禁只量插件代码；不得再改。
+3. `tests_new/storage/**`、`tests_new/vector/**`、`tests_new/migration/**` 属各自 W1 任务的单元测试；W3 只写其余子目录，互不重叠。
+4. 所有 Worker 交付前跑：`python -m livingmemory.ports.selftest` 与各自测试；并在报告里写明使用的 Python 解释器绝对路径。

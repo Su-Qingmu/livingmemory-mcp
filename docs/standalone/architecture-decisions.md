@@ -104,3 +104,17 @@
   5. 依赖用区间声明（沿用上游风格），不以 3.14 的解析结果做硬锁；ruff target-version 与上游保持一致（py310，移植文件）/新代码可 py312。
 - **后果**：本机 3.14 即主开发环境；向下兼容责任转移到 CI 与声明。若 CI 不可用，回退本地 3.12 standalone（下载方案已备，未落地）。
 - **未验证**：3.12 侧尚未实跑（CI 或本地 standalone 待执行）。
+
+### ADR-022 Ports 契约冻结 + 核心 Schema 冻结（M1 第一批，2026-12-18）
+- **决定**：冻结八个 Port（RecallPort / SearchPort / WritePort / DocumentStore / VectorIndex / DialogueIngestionPort / ReflectionQueue / AgentIdentityResolver），实现于 `livingmemory/ports/`（主架构师独占），契约文档 `docs/standalone/ports-contract.md`，核心 Schema `docs/standalone/schema-v1-core.sql`。
+- **关键冻结点**：
+  1. 时间统一 UTC epoch 秒；DTO frozen+slots；对外命中形状由 `MemoryHit.to_public_dict()` 对齐上游 MemoryHit。
+  2. 同步例外仅 `AgentIdentityResolver.authorize` 与 `DocumentStore.transaction()`；其余 I/O 方法一律 coroutine。
+  3. 错误分类 12 个（PortError 及子类），映射上游 HTTP 400/401/403/404/409/429/503；**向量禁用不是错误**（degraded=True, vector_status="disabled"）。
+  4. 事务：单 SQLite 文件 + 单写连接 + BEGIN IMMEDIATE，**事务工厂挂在 DocumentStore.transaction()**（八端口冻结无独立 UoW 端口）；`WritePort.write` 为整块原子（documents+FTS+atoms+graph+source+幂等），向量写入提交后补做。
+  5. 文档存储同时是数据库 owner（连接/WAL/迁移/FTS 维护）；FTS 表名与列保持上游 `livingmemory_memories_fts(content, doc_id UNINDEXED, unicode61)`，rowid=documents.id，无触发器，同事务写入。
+  6. document 物理列含双时态 valid_from/valid_to 与 tx_from/tx_to，并新增 `vector_index_generations`（代际元数据 + 断点续跑游标）。
+  7. 生命周期：initialize/migrate/close 幂等；未初始化或已关闭抛 ClosedError；启动失败 fail-fast。
+- **对 architecture.md §4 草案的修订**：① DocumentStore 增加事务工厂与数据库生命周期职责（理由见 4）；② `rebuild_indexes(fts, vector)` 拆分为 `DocumentStore.rebuild_fts()` 与 `VectorIndex.rebuild()`（避免 DocumentStore 依赖向量层）；③ VectorIndex 增加代际/检查点/reconcile；④ 补齐 SearchPort/Dialogue/Queue/Identity 方法集。
+- **门禁**：`python -m livingmemory.ports.selftest`；`livingmemory/ports` 与 `livingmemory/core` 禁 import sqlite3/aiosqlite/faiss；W3 在 `tests_new/contract/` 做契约测试。
+- **W2 启动条件**：本 ADR + ports 文件 + 契约测试齐备后由主架构师放行。

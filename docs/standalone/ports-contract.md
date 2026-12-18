@@ -1,0 +1,138 @@
+# Ports 契约冻结稿 v1（M1 第一批）
+
+> 状态：**已冻结**（ADR-022）｜冻结者：主架构师（MCode）｜日期：2026-12-18
+> 代码位置：`livingmemory/ports/`（主架构师独占；Worker 只读）
+> 依据：architecture.md §4、ADR-005/006/016/017/019/021、database-migration.md、identity-and-permission.md
+> 变更流程：任何签名/DTO/错误语义变更必须由主架构师以 **ADR 追加**方式记录后再改代码；禁止 Worker 直接修改。
+
+## 1. 代码位置与导入面
+
+| 文件 | 内容 |
+| --- | --- |
+| `livingmemory/ports/errors.py` | 错误分类（PortError 及 11 个子类，含 code 与 http_status） |
+| `livingmemory/ports/context.py` | RequestContext / AgentIdentity / SpaceGrant / TxHandle / 鉴权 helper |
+| `livingmemory/ports/types.py` | 全部 DTO（frozen + slots） |
+| `livingmemory/ports/{recall,search,write,document_store,vector_index,dialogue,reflection_queue,identity}.py` | 八个 Port |
+| `livingmemory/ports/selftest.py` | 结构不变量自检（`python -m livingmemory.ports.selftest`） |
+
+稳定导入面：`from livingmemory.ports import RecallPort, SearchPort, WritePort, DocumentStore, VectorIndex, DialogueIngestionPort, ReflectionQueue, AgentIdentityResolver`。
+
+## 2. 八个 Port（签名以代码为准，此处为索引）
+
+| Port | 方法 | 返回 | 关键约束 |
+| --- | --- | --- | --- |
+| **RecallPort** | `recall(ctx, query, *, k=5, space_ids=None, cursor=None, budget_tokens=None, track_access=True)` | SearchResult | k∈1..20；向量禁用时仍成功（degraded=True） |
+| | `recent(ctx, *, limit=10, space_ids=None, track_access=False)` | SearchResult | 时间倒序，score=None |
+| **SearchPort** | `search(ctx, spec: SearchSpec)` | SearchResult | k∈1..100；route_stats 四路计数 |
+| | `get(ctx, memory_id, *, include_source=False, include_atoms=False)` | MemoryDetail | 不可见=NotFoundError（不泄露存在性） |
+| | `list(ctx, *, space_ids=None, limit=20, cursor=None, statuses=("active",))` | MemoryPage | 游标分页，新→旧 |
+| | `stats(ctx=None)` | MemoryStats | ctx=None 为本地管理路径 |
+| **WritePort** | `write(ctx, atom: MemoryWrite, *, idempotency_key=None, tx=None)` | WriteResult | 单事务原子；去重阈值 0.92 保留 |
+| | `update(ctx, memory_id, patch: MemoryPatch, *, tx=None)` | WriteResult | 文本变更需重建 FTS/向量 |
+| | `supersede(ctx, old_memory_id, *, by_memory_id, reason=None, tx=None)` | None | 保留旧行；tx_to=superseded_at=now |
+| | `archive(ctx, memory_ids, *, reason=None, tx=None)` | int | 软归档（可恢复） |
+| | `forget(ctx, memory_ids, *, reason=None, tx=None)` | int | 软删除（移出 FTS/向量） |
+| **DocumentStore** | `initialize() / close() / migrate()` | — / SchemaMigrationReport | 幂等；生命周期违规→ClosedError |
+| | `transaction()` → TxHandle | AsyncContextManager | BEGIN IMMEDIATE，单写连接，无嵌套 |
+| | `upsert(doc, *, tx=None) / upsert_many(docs, *, tx=None)` | int / list[int] | 同步 FTS 行（同事务） |
+| | `update_fields(memory_id, fields, *, tx=None)` | bool | 白名单列 + metadata 合并 |
+| | `touch_access(ids, *, access_time=None, increment=1, tx=None)` | int | 访问强化统计 |
+| | `delete(memory_id, *, hard=False, tx=None)` | bool | 软删/硬删 |
+| | `get / get_by_doc_id / get_many / list / iterate / count` | MemoryDoc(s)/int | iterate 按 id ASC 分批 |
+| | `search_fts(match_expr, *, limit=10, query=None, tx=None)` | list[FtsHit] | match_expr 已由检索层分词 |
+| | `rebuild_fts(*, batch_size=2000, resume=True, on_progress=None)` | FtsRebuildReport | 可续跑、幂等 |
+| | `health()` | StorageHealth | quick_check + journal_mode + 计数 |
+| **VectorIndex** | `initialize() / close()` | — | 缺 faiss/provider 不抛错，置 enabled=False |
+| | `enabled` / `dimension`（属性）、`metadata()` | bool/int/IndexMetadata | 代际元数据（ADR-017） |
+| | `add(ids, vectors, *, tx=None) / remove(ids, *, tx=None) / add_texts(ids, texts, *, embed=None, tx=None)` | — / int | FAISS id = documents.id |
+| | `search_by_vector(vec, *, k=5, allowed_ids=None) / search_by_text(text, *, k=5, allowed_ids=None)` | list[VectorHit] | 禁用时 CapabilityUnavailableError |
+| | `rebuild(source, *, embed=None, batch_size=64, resume=True, on_progress=None)` | RebuildReport | 新代际 building→active |
+| | `checkpoint() / activate_generation(g) / cleanup_generations(keep=1)` | RebuildCheckpoint/None/— / int | 崩溃续跑 |
+| | `stats() / reconcile(expected_ids, *, remove_orphans=True)` | VectorIndexStats / dict | 孤儿向量回收 |
+| **DialogueIngestionPort** | `append(ctx, session, messages, *, idempotency_key=None, enqueue_reflection=True)` | IngestResult | 单事务；按 (session_id, message_id) 去重 |
+| | `ensure_session(ctx, session) / get_session(ctx, session_id)` | SessionInfo | get 不可见→NotFoundError |
+| | `get_messages(ctx, session_id, *, after_index=None, limit=50)` | tuple[StoredMessage, ...] | 升序，limit∈1..500 |
+| **ReflectionQueue** | `enqueue(draft)` | EnqueueResult | 幂等键 f"{session_id}:{window_end_message_id}" |
+| | `claim(worker_id, *, lease_seconds=60, limit=1)` | tuple[ReflectionTask, ...] | 原子领取，跨 worker 不重复 |
+| | `heartbeat(task_id, worker_id, *, lease_seconds=60)` | bool | 租约丢失返回 False |
+| | `complete(task_id, worker_id, result)` | None | 幂等 |
+| | `fail(task_id, worker_id, error, *, retry_after=0.0, permanent=False)` | None | 退避/置死；error 需脱敏 |
+| | `requeue_expired(*, now=None)` | int | 崩溃恢复 |
+| | `get(task_id) / stats()` | ReflectionTask/None / QueueStats | |
+| **AgentIdentityResolver** | `resolve(credential)` | AgentIdentity | 失败一律 AuthenticationError（不区分原因） |
+| | `authorize(identity, *, space_id, need)`（**同步纯函数**） | SpaceGrant | 未授权→PermissionDeniedError |
+| | `revoke(token_id)` | None | 幂等 |
+
+## 3. 通用约定（冻结）
+
+1. **时间**：全部 UTC epoch 秒（float），与上游一致；`None` = 未知/无界。
+2. **DTO**：frozen + slots；构造只做廉价形状校验（ValueError = 编程错误）；用户输入校验由 Port 负责并抛 InvalidRequestError。
+3. **序列化**：对外命中形状由 `MemoryHit.to_public_dict()` 定义，等价上游 contract/memory-recall/__init__.pyi 的 `MemoryHit{id,text,metadata{create_time,importance},score}`（额外键只增不改）。
+4. **异步**：全部 I/O 方法为 coroutine；**唯二同步例外** = `AgentIdentityResolver.authorize`、`DocumentStore.transaction()`（返回异步上下文管理器）。禁在事件循环上做 >10ms 阻塞，重活走 `asyncio.to_thread`。
+5. **取消**：await 中收到 CancelledError 必须回滚当前事务并向上传播，不得吞掉。
+6. **并发**：同一 Port 实例可被多任务并发调用；写路径由单写连接串行化；WAL 下读并发。
+7. **禁止回调**：Port 之间不得互相调用（唯一例外：`VectorIndex.rebuild(embed=...)` 接收注入的异步嵌入回调）。
+8. **日志/错误**：消息与审计不得包含凭据、明文 token、记忆正文。
+9. **幂等**：带 `idempotency_key` 的写调用重放必须返回首次结果（`idempotent_replay=True`）；同键不同载荷抛 `IdempotencyConflictError`。
+10. **鉴权唯一入口**：所有 space 相关读写必须经 `ctx.check_read/check_write/resolve_*`（已封装于 context.py），客户端自报的 agent_id/space 只作意图。
+
+## 4. 错误语义与 HTTP 映射（冻结）
+
+| 异常 | code | HTTP | 触发场景 |
+| --- | --- | --- | --- |
+| InvalidRequestError | invalid_request | 400 | 参数越界/格式错误（k、limit、空 query、时间区间倒置） |
+| AuthenticationError | unauthenticated | 401 | token 缺失/未知/吊销/agent 停用（不区分） |
+| PermissionDeniedError | permission_denied | 403 | space 无对应 grant |
+| NotFoundError | not_found | 404 | 目标不存在或不可见（不泄露存在性） |
+| ConflictError / IdempotencyConflictError | conflict / idempotency_conflict | 409 | 状态冲突 / 同幂等键异载荷 |
+| RateLimitedError | rate_limited | 429 | 令牌桶耗尽（带 retry_after → Retry-After） |
+| CapabilityUnavailableError | capability_unavailable | 503 | 能力禁用（向量禁用、LLM provider 缺失） |
+| TransientError | transient_failure | 503 | 可重试基础设施故障 |
+| ClosedError | port_closed | 503 | 生命周期违规（未初始化/已关闭） |
+| TransactionBoundaryError | transaction_boundary | 500 | 事务句柄误用（嵌套/跨实例/已提交） |
+| DataIntegrityError | data_integrity | 500 | 校验和不符、取代链断裂、代际元数据不一致 |
+| 非 PortError 异常 | internal_error | 500 | 视为缺陷；入口层不得暴露堆栈 |
+
+要点：**向量禁用不是错误**——Recall/Search/Write 必须正常返回（degraded=True、vector_status="disabled"、vector_indexed=False）；只有直接对禁用 VectorIndex 调 add/search/rebuild 才抛 CapabilityUnavailableError。
+
+## 5. 事务边界矩阵（冻结）
+
+| 操作 | 原子性 | tx 参数 | 说明 |
+| --- | --- | --- | --- |
+| `DocumentStore.upsert / upsert_many / update_fields / touch_access / delete` | 单调用即单事务 | 支持 | 与 FTS 行同步在同一事务 |
+| `DocumentStore.rebuild_fts` | 分批提交（每批原子，可续跑） | 不支持 | 全量重建允许中途失败后续跑 |
+| `WritePort.write` | **整块原子**：documents + FTS + atoms + graph + source + 幂等记录 | 支持（传入则并入调用方事务） | 向量写入在提交后异步补做，失败不回滚（vector_indexed=False） |
+| `WritePort.update / archive / forget` | 单事务 | 支持 | supersede 同时写 tx_to/valid_to |
+| `WritePort.supersede` | 单事务（新旧两行） | 支持 | 幂等 |
+| `DialogueIngestionPort.append` | 单事务：session + messages + 计数器 + 可选反思任务 | 不支持 | 按 message_id 天然幂等 |
+| `ReflectionQueue.*` | 每方法单事务 | 不支持 | claim 原子租约；complete 幂等 |
+| `VectorIndex.add/remove` | FAISS 侧「临时文件 + os.replace」原子落盘；SQLite 元数据随 tx | 支持（元数据） | 失败不回滚已提交文档，交由 reconcile 修复 |
+| `VectorIndex.rebuild` | 新代际隔离；每批 checkpoint；activate 单事务原子切换 | 不支持 | 崩溃后续跑，旧代际保留至切换成功 |
+| 所有读方法 | 无写副作用（track_access 除外） | 支持（读己写） | 读走复用连接，WAL 下不阻塞写 |
+
+嵌套/并发 `transaction()`：抛 TransactionBoundaryError（v1 无 savepoint）。
+
+## 6. 生命周期与启动顺序（冻结）
+
+```
+DocumentStore.initialize() → DocumentStore.migrate() → VectorIndex.initialize()
+   → AgentIdentityResolver.ready → DialogueIngestionPort.ready → ReflectionQueue.ready
+   → RecallPort/SearchPort/WritePort 可用（HTTP/MCP 入口开始接单）
+... 关闭（反向）：入口停收 → 反射 worker 停机 → 队列 flush → VectorIndex.close()
+   → DocumentStore.close()
+```
+规则：`initialize()/close()` 幂等；未初始化或已关闭调用抛 ClosedError；启动失败必须 fail-fast 且不半启动（HTTP 入口不得在依赖未就绪时接单）。
+
+## 7. 降级语义（BM25-only，ADR-016）
+
+- 无 embedding provider 或无 faiss：`VectorIndex.enabled=False`、`dimension=0`；写入跳过向量（vector_indexed=False）；召回走 BM25 + Graph，`SearchResult.vector_status="disabled"`、`degraded=True`。
+- health/stats 必须显式暴露 `vector=disabled`。
+- 所有向量相关测试必须同时覆盖 disabled 分支（W3 负责）。
+
+## 8. 所有权、门禁与验收
+
+- **所有权**：`livingmemory/ports/**` 主架构师独占；Worker 只读（见 subagent-work-allocation.md §5）。
+- **门禁 1（结构）**：`python -m livingmemory.ports.selftest` 必须 OK（已纳入 CI 计划）。
+- **门禁 2（解耦）**：`livingmemory/ports/` 与检索/应用层（`livingmemory/core/`）**禁止** import sqlite3/aiosqlite/faiss；SQLite 只允许出现在 `livingmemory/storage/`，faiss 只允许出现在 `livingmemory/vector/`。
+- **门禁 3（无第二套存储）**：任何模块不得自行 `CREATE TABLE`/直接读写业务表（迁移工具的只读导出与 staging 除外）。
+- **W3 契约测试**：`tests_new/contract/` 对全部 8 个 Port 做可替换性验证（假实现必须能通过同一套契约断言）。

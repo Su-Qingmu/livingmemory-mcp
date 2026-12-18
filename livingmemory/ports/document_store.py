@@ -1,0 +1,188 @@
+"""DocumentStore - authoritative document persistence on a single SQLite file
+(FROZEN, M1).
+
+Why this port also owns transactions
+------------------------------------
+ADR-005 makes one SQLite file + one writer connection the service authority, and
+the eight-port freeze has no separate unit-of-work port.  DocumentStore is
+therefore the owner of the database lifecycle: connection, WAL/pragma policy,
+versioned migrations, FTS maintenance and the write-transaction factory.
+Every other storage-backed port receives a `TxHandle` produced here.
+
+Lifecycle
+---------
+1. `await initialize()`   - open connections, ensure tables, apply pragmas.
+                             Idempotent; may be called again after close().
+2. `await migrate()`      - apply lm_schema_version migrations (never destructive,
+                             never in-place on the read-only source database).
+3. ... service runs ...
+4. `await close()`        - flush, checkpoint WAL, close.  Idempotent.
+Any method called before initialize() or after close() raises ClosedError.
+
+Transaction contract
+--------------------
+* `transaction()` is an async context manager.  Entry acquires the single
+  writer connection (BEGIN IMMEDIATE, busy_timeout=10000 ms) under an asyncio
+  lock and yields a TxHandle; normal exit commits, exception rolls back and the
+  original exception is re-raised unchanged.
+* Nested / concurrent `transaction()` on the same store raises
+  TransactionBoundaryError (no savepoints in v1).
+* Each write method is atomic on its own when `tx=None`; with `tx=<handle>` it
+  joins the caller's transaction and MUST NOT commit or roll back.
+* Reads accept `tx` as well so a caller sees its own uncommitted writes.
+* Cancellation: a cancelled await inside `transaction()` triggers rollback and
+  CancelledError propagates.
+
+Error semantics
+---------------
+* InvalidRequestError   - malformed query (negative limit, bad status, bad cursor).
+* NotFoundError         - delete/get by id of a non-existing row when the caller
+                          requested strict behaviour (default: None / False).
+* ConflictError         - unique doc_id collision with different content.
+* DataIntegrityError    - checksum/version mismatch, broken supersede chain.
+* TransientError        - SQLite busy/locked after busy_timeout, disk full.
+* ClosedError           - lifecycle violation.
+
+Derived-index contract
+----------------------
+FTS rows are synchronised inside the same transaction as the document write
+(no triggers); `rebuild_fts()` rebuilds the whole index from `documents`
+resumably.  Vector rows are NOT touched by this port.
+"""
+from __future__ import annotations
+
+from typing import AsyncContextManager, AsyncIterator, Callable, Protocol, Sequence, runtime_checkable
+
+from .context import TxHandle
+from .types import (
+    DocumentQuery,
+    FtsHit,
+    FtsRebuildReport,
+    MemoryDoc,
+    SchemaMigrationReport,
+    StorageHealth,
+)
+
+
+@runtime_checkable
+class DocumentStore(Protocol):
+    # -- lifecycle ---------------------------------------------------------
+    async def initialize(self) -> None:
+        """Open the database, ensure schema, apply pragmas.  Idempotent."""
+        ...
+
+    async def close(self) -> None:
+        """Flush and release connections.  Idempotent."""
+        ...
+
+    async def migrate(self) -> SchemaMigrationReport:
+        """Apply pending versioned migrations; returns what was applied.
+
+        Must be safe to run on every start; must never modify a database it was
+        not pointed at (the legacy source database is opened read-only by the
+        migration tool, never here).
+        """
+        ...
+
+    def transaction(self) -> AsyncContextManager[TxHandle]:
+        """Open the single write transaction (BEGIN IMMEDIATE) - see contract above."""
+        ...
+
+    # -- writes (all accept an optional tx) --------------------------------
+    async def upsert(self, doc: MemoryDoc, *, tx: TxHandle | None = None) -> int:
+        """Insert or update by (id | doc_id) and keep the FTS row in sync.
+
+        Returns the memory id (rowid).  `created_at`/`tx_from` are set from
+        `doc` when provided, otherwise to now; `updated_at` is always set to
+        now.  On update the previous values of `valid_to`/`tx_to` are
+        preserved unless explicitly given.
+        """
+        ...
+
+    async def upsert_many(self, docs: Sequence[MemoryDoc], *, tx: TxHandle | None = None) -> list[int]:
+        """Batch variant; same atomicity rules (single transaction)."""
+        ...
+
+    async def update_fields(self, memory_id: int, fields: dict[str, object], *, tx: TxHandle | None = None) -> bool:
+        """Targeted column update (physical columns + metadata merge).
+
+        Only whitelisted columns may be updated; unknown keys raise
+        InvalidRequestError.  Keeps the FTS row in sync when `text` changes.
+        """
+        ...
+
+    async def touch_access(
+        self,
+        memory_ids: Sequence[int],
+        *,
+        access_time: float | None = None,
+        increment: int = 1,
+        tx: TxHandle | None = None,
+    ) -> int:
+        """Bump access_count/last_access_time (upstream access reinforcement)."""
+        ...
+
+    async def delete(self, memory_id: int, *, hard: bool = False, tx: TxHandle | None = None) -> bool:
+        """Soft delete (status="deleted", FTS row removed) or hard delete (row removed)."""
+        ...
+
+    # -- reads -------------------------------------------------------------
+    async def get(self, memory_id: int, *, tx: TxHandle | None = None) -> MemoryDoc | None:
+        ...
+
+    async def get_by_doc_id(self, doc_id: str, *, tx: TxHandle | None = None) -> MemoryDoc | None:
+        ...
+
+    async def get_many(self, memory_ids: Sequence[int], *, tx: TxHandle | None = None) -> list[MemoryDoc]:
+        ...
+
+    async def list(self, query: DocumentQuery | None = None, *, tx: TxHandle | None = None) -> list[MemoryDoc]:
+        """Filtered read; `query.limit` caps the result (None = no limit)."""
+        ...
+
+    async def iterate(
+        self,
+        query: DocumentQuery | None = None,
+        *,
+        batch_size: int = 500,
+    ) -> AsyncIterator[MemoryDoc]:
+        """Streaming read ordered by id ASC (rebuild/export paths)."""
+        ...
+
+    async def count(self, query: DocumentQuery | None = None, *, tx: TxHandle | None = None) -> int:
+        ...
+
+    async def search_fts(
+        self,
+        match_expr: str,
+        *,
+        limit: int = 10,
+        query: DocumentQuery | None = None,
+        tx: TxHandle | None = None,
+    ) -> list[FtsHit]:
+        """Run an FTS5 MATCH over the memories index.
+
+        `match_expr` is already tokenised by the retrieval layer (jieba tokens +
+        CJK bigrams, OR-joined) - this port does not tokenise.  Rows are
+        restricted to documents matching `query` (status/space filters).
+        """
+        ...
+
+    async def rebuild_fts(
+        self,
+        *,
+        batch_size: int = 2000,
+        resume: bool = True,
+        on_progress: Callable[[int, int], None] | None = None,
+    ) -> FtsRebuildReport:
+        """Rebuild the memories FTS index from `documents`; resumable, batched.
+
+        Uses the upstream preprocessing (jieba + CJK bigrams) via the injected
+        text processor.  Re-running after an interruption must not duplicate
+        rows (insert-or-replace by memory id).
+        """
+        ...
+
+    async def health(self) -> StorageHealth:
+        """Cheap diagnostic snapshot (pragma quick_check, journal mode, counts)."""
+        ...

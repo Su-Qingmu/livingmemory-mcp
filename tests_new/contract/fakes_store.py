@@ -11,6 +11,10 @@ from livingmemory.ports import (
     MemoryDoc,
     NotFoundError,
 )
+from livingmemory.ports.document_store import (
+    PORTABLE_FTS_TABLES,
+    PORTABLE_LEGACY_TABLES,
+)
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -42,6 +46,7 @@ class FakeDocumentStore:
         self._tx_depth = 0
         self._generations: dict[int, IndexMetadata] = {}
         self._next_generation = 1
+        self._legacy_rows: dict[str, list[tuple]] = {}
 
     # -- lifecycle ---------------------------------------------------------
     async def initialize(self) -> None:
@@ -261,6 +266,32 @@ class FakeDocumentStore:
             raise ConflictError("cannot delete the active generation")
         del self._generations[generation]
         return True
+
+    # -- legacy bulk import (M1.5 batch; ADR-023) ---------------------------
+    async def import_legacy_rows(self, table, columns, rows, *, tx=None) -> int:
+        _require_open(self)
+        if table not in PORTABLE_LEGACY_TABLES:
+            raise InvalidRequestError(
+                f"table {table!r} is not a portable legacy table"
+            )
+        width = len(list(columns))
+        materialized: list[tuple] = []
+        for row in rows:
+            values = tuple(row)
+            if len(values) != width:
+                raise InvalidRequestError("row width does not match the columns")
+            materialized.append(values)
+        self._legacy_rows.setdefault(table, []).extend(materialized)
+        return len(materialized)
+
+    async def rebuild_fts_table(self, fts_table, *, batch_size: int = 2000, tx=None) -> int:
+        _require_open(self)
+        if fts_table not in PORTABLE_FTS_TABLES:
+            raise InvalidRequestError(
+                f"fts_table {fts_table!r} is not a portable FTS table"
+            )
+        return 0
+
 
 class _FakeTxHandle:
     def __init__(self, store) -> None:

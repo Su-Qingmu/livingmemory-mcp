@@ -56,6 +56,10 @@ from ..ports.types import (
 )
 from .connection import open_connection, resolve_journal_mode
 from .errors import translate_storage_error
+from .legacy_import import (
+    import_legacy_rows as _import_legacy_rows,
+    rebuild_fts_table as _rebuild_fts_table,
+)
 from .logging import logger
 from .migrations_runner import apply_migrations, current_schema_version
 
@@ -1412,6 +1416,46 @@ class SQLiteDocumentStore:
                 return await core(conn)
         self._validate_tx(tx)
         return await core(self._writer)
+
+    # -- legacy bulk import (M1.5 batch; ADR-023) ---------------------------
+
+    async def import_legacy_rows(
+        self,
+        table: str,
+        columns: Sequence[str],
+        rows: Sequence[Sequence[object]],
+        *,
+        tx: TxHandle | None = None,
+    ) -> int:
+        """Bulk-insert rows into one ported runtime table (ADR-023).
+
+        The SQL lives in livingmemory/storage/legacy_import.py, so the
+        migration tool never becomes a second storage implementation.
+        See that module and ports-contract.md section 11 for the full
+        contract (whitelist, column/width validation, plain INSERT,
+        ConflictError on unique-key collisions, transaction rules).
+        """
+        self._ensure_open()
+        return await _import_legacy_rows(self, table, columns, rows, tx=tx)
+
+    async def rebuild_fts_table(
+        self,
+        fts_table: str,
+        *,
+        batch_size: int = 2000,
+        tx: TxHandle | None = None,
+    ) -> int:
+        """Rebuild one ported FTS index from its base table (ADR-023).
+
+        Content is the kernel-preprocessed text (jieba tokens + CJK
+        bigrams) matching the frozen tokenize='unicode61' DDL.  Batched
+        and repeatable: a second run yields the same row count and never
+        duplicates a row.  Returns the number of indexed rows.
+        """
+        self._ensure_open()
+        return await _rebuild_fts_table(
+            self, fts_table, batch_size=batch_size, tx=tx
+        )
 
 
 def create_document_store(

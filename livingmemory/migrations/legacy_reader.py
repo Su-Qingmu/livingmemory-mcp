@@ -18,7 +18,7 @@ import hashlib
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator, Sequence
 from urllib.parse import quote
 
 #: Plugin-owned tables that may exist in a legacy database but are NOT part of
@@ -54,6 +54,13 @@ def file_sha256(path: str | Path) -> str:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+#: Shadow tables SQLite creates for every FTS5 index; they are internal
+#: to the index and never reported as standalone legacy tables.
+FTS_SHADOW_TABLE_SUFFIXES: tuple[str, ...] = (
+    "_config", "_content", "_data", "_docsize", "_idx",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,13 +165,118 @@ class LegacyDatabaseReader:
         present = set(self.list_tables())
         names = [t for t in REPORTED_NOT_MIGRATED_TABLES if t in present]
         names.extend(sorted(present - set(REPORTED_NOT_MIGRATED_TABLES) - {"documents"}))
-        return tuple(self.table_info(t) for t in names)
+        return tuple(
+            self.table_info(t)
+            for t in names
+            if not t.endswith(FTS_SHADOW_TABLE_SUFFIXES)
+        )
 
     def documents_columns(self) -> tuple[str, ...] | None:
         """Visible columns of the legacy documents table; None if absent."""
         if "documents" not in self.list_tables():
             return None
         return self.table_columns("documents")
+
+    # -- generic table introspection (M1.5 runtime tables) -------------------
+
+    def table_primary_key(self, table: str) -> tuple[str, ...]:
+        """Primary key columns of a source table (empty when unknown)."""
+        cur = self._conn.execute('PRAGMA table_info("%s")' % table)
+        entries = [
+            (int(row[5]), str(row[1]))
+            for row in cur.fetchall()
+            if int(row[5]) > 0
+        ]
+        entries.sort()
+        return tuple(name for _, name in entries)
+
+    def table_unique_columns(self, table: str) -> tuple[tuple[str, ...], ...]:
+        """Column tuples of the unique indexes of a source table.
+
+        Expression indexes (COALESCE(...)) are skipped: their column list
+        cannot be reproduced as plain column names.
+        """
+        out: list[tuple[str, ...]] = []
+        cur = self._conn.execute('PRAGMA index_list("%s")' % table)
+        indexes = cur.fetchall()
+        for row in indexes:
+            if not int(row[2]):
+                continue
+            info = self._conn.execute('PRAGMA index_info("%s")' % row[1])
+            columns: list[str] = []
+            usable = True
+            for item in info.fetchall():
+                if item[2] is None:
+                    usable = False
+                    break
+                columns.append(str(item[2]))
+            if usable and columns:
+                key = tuple(columns)
+                if key not in out:
+                    out.append(key)
+        return tuple(out)
+
+    def iterate_table_rows(
+        self,
+        table: str,
+        columns: Sequence[str],
+        *,
+        batch_size: int = 500,
+    ) -> Iterator[tuple]:
+        """Stream raw rows of a source table (read-only, keyset paged).
+
+        The requested columns must exist in the source table; the values
+        are returned verbatim (no conversion happens here).
+        """
+        available = self.table_columns(table)
+        if not available:
+            raise LegacySchemaError("legacy database has no table %r" % table)
+        selected = [str(name) for name in columns]
+        unknown = [name for name in selected if name not in available]
+        if unknown:
+            raise LegacySchemaError(
+                "table %s lacks columns: %s" % (table, ", ".join(unknown))
+            )
+        if not selected:
+            return
+        limit = max(1, int(batch_size))
+        select = ", ".join('"%s"' % name for name in selected)
+        order = self.table_primary_key(table)
+        if len(order) == 1 and order[0] in selected:
+            sql = 'SELECT %s FROM "%s" WHERE "%s" > ? ORDER BY "%s" ASC LIMIT ?' % (
+                select, table, order[0], order[0]
+            )
+            last: Any = None
+            while True:
+                if last is None:
+                    page = self._conn.execute('SELECT %s FROM "%s" ORDER BY "%s" ASC LIMIT ?' % (
+                        select, table, order[0]
+                    ), (limit,)).fetchall()
+                else:
+                    page = self._conn.execute(sql, (last, limit)).fetchall()
+                if not page:
+                    break
+                for row in page:
+                    yield tuple(row)
+                last = page[-1][selected.index(order[0])]
+                if len(page) < limit:
+                    break
+            return
+        # No usable single-column key: fall back to ordered offset paging.
+        order_sql = ", ".join('"%s"' % name for name in order) or select
+        sql = 'SELECT %s FROM "%s" ORDER BY %s LIMIT ? OFFSET ?' % (
+            select, table, order_sql
+        )
+        offset = 0
+        while True:
+            page = self._conn.execute(sql, (limit, offset)).fetchall()
+            if not page:
+                break
+            for row in page:
+                yield tuple(row)
+            if len(page) < limit:
+                break
+            offset += limit
 
     # -- reads ---------------------------------------------------------------
     def count_documents(self) -> int:

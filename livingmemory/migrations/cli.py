@@ -31,7 +31,10 @@ from collections import Counter
 from typing import Any, Callable, TextIO
 
 from .documents_importer import DocumentsImporter, RowError, convert_row
+from livingmemory.ports.document_store import PORTABLE_FTS_TABLES
+
 from .legacy_reader import LegacyDatabaseReader, LegacySchemaError, file_sha256
+from .runtime_importer import RuntimeTableImporter, supports_runtime_migration
 from .staging import export_staging, iter_staging, load_manifest
 from .verify import reconcile
 
@@ -94,17 +97,31 @@ def _print_human(report: dict[str, Any], stream: TextIO) -> None:
         print("not migrated (pending architect decision):", file=stream)
         for t in not_migrated:
             print("  - %s: rows=%s cols=%s" % (t["name"], t.get("row_count"), len(t.get("columns", []))), file=stream)
+    runtime = report.get("runtime_tables") or {}
+    print("runtime tables    : %s" % runtime.get("status", "-"), file=stream)
+    for item in runtime.get("tables", []):
+        print("  - %s: src=%s imported=%s skipped=%s failed=%s target=%s checksum=%s" % (
+            item.get("table"), item.get("source_rows"), item.get("imported"),
+            item.get("skipped"), item.get("failed"), item.get("target_rows"),
+            item.get("target_matches_expected")), file=stream)
+    relations = report.get("relationship_integrity") or {}
+    precheck = relations.get("precheck") or []
+    postcheck = relations.get("postcheck") or []
+    print("dangling refs     : precheck=%s postcheck=%s" % (
+        sum(int(r.get("dangling", 0)) for r in precheck),
+        sum(int(r.get("dangling", 0)) for r in postcheck)), file=stream)
+    for note in report.get("scope_notes", []):
+        print("scope note        : %s" % note, file=stream)
     print("duration_ms       : %s" % report.get("duration_ms"), file=stream)
     print("status            : %s (exit %s)" % (report.get("status"), report.get("exit_code")), file=stream)
 
 
-def _write_failures(path: str | None, errors: list[RowError]) -> None:
-    if not path or not errors:
+def _write_failures(path: str | None, records: list[dict[str, Any]]) -> None:
+    if not path or not records:
         return
     with open(path, "w", encoding="utf-8") as fh:
-        for e in errors:
-            fh.write(json.dumps({"legacy_id": e.legacy_id, "doc_id": e.doc_id, "reason": e.reason},
-                                ensure_ascii=False) + "\n")
+        for record in records:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
 def _scan_plan(reader: LegacyDatabaseReader) -> dict[str, Any]:
@@ -165,14 +182,20 @@ VALIDATION_PLAN = [
 def _tables_not_migrated(reader: LegacyDatabaseReader) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for t in reader.reported_tables_info():
+        if t.name in PORTABLE_FTS_TABLES:
+            status = (
+                "rebuilt in the target from its base table (not copied) - "
+                "the source FTS content is not migrated verbatim"
+            )
+        else:
+            status = ("structure-checked, rows counted, read-only export planned "
+                       "- NOT migrated in M1 batch 1 (pending architect decision)")
         out.append({
             "name": t.name,
             "exists": t.exists,
             "columns": list(t.columns),
             "row_count": t.row_count,
-            "status": ("structure-checked, rows counted, read-only export planned "
-                       "- NOT migrated in M1 batch 1 (pending architect decision)"
-                       if t.exists else "absent in source"),
+            "status": status if t.exists else "absent in source",
             "migrated": False,
         })
     return out
@@ -201,6 +224,16 @@ def main(argv: list[str] | None = None, *, store_factory: Callable[..., Any] | N
         "checksum_match": None,
         "duration_ms": 0.0,
         "tables_not_migrated": [],
+        "runtime_tables": {},
+        "relationship_integrity": {},
+        "fts_rebuild": {},
+        "failed_total": 0,
+        "scope_notes": [
+            "external_api_keys rows are migrated verbatim; the tokens/grants "
+            "identity model rework belongs to M2 (identity) and was NOT done",
+            "db_version and migration_status are NOT migrated: the standalone "
+            "store keeps its own lm_schema_version ledger",
+        ],
         "status": "error",
     }
     started = time.perf_counter()
@@ -226,6 +259,11 @@ def main(argv: list[str] | None = None, *, store_factory: Callable[..., Any] | N
             report["estimated_duration_ms"] = round(plan["convert_seconds"] * 4000.0, 1)
             report["estimated_duration_method"] = "measured read/convert rate x4 import overhead"
             report["validation_plan"] = VALIDATION_PLAN
+            runtime_plan = asyncio.run(_plan_runtime_tables(reader))
+            report["runtime_tables"] = runtime_plan
+            report["relationship_integrity"] = {
+                "precheck": runtime_plan.get("relations", []),
+            }
             report["status"] = "dry-run-ok"
             exit_code = 0
         else:
@@ -243,9 +281,15 @@ def main(argv: list[str] | None = None, *, store_factory: Callable[..., Any] | N
                 report["checksum_match"] = vres.checksum_match
                 report["source_rows"] = max(report["source_rows"], vres.source_rows)
 
-            if report["failed"] == 0 and report["status"] == "ok":
+            report["failed_total"] = int(report["failed"]) + int(
+                report["runtime_tables"].get("failed", 0)
+                if isinstance(report["runtime_tables"], dict)
+                else 0
+            )
+            if report["failed_total"] == 0 and report["status"] == "ok":
                 if args.validate and (report["checksum_match"] is not True
-                                      or report["verification"]["chain_broken"] > 0):
+                                      or report["verification"]["chain_broken"] > 0
+                                      or not _runtime_checksums_ok(report)):
                     report["status"] = "validation-failed"
                     exit_code = 1
                 else:
@@ -282,8 +326,93 @@ async def _safe_close(store: Any) -> None:
     await store.close()
 
 
-async def _run_import(args: argparse.Namespace, reader: LegacyDatabaseReader,
-                      store: Any, report: dict[str, Any]) -> None:
+async def _plan_runtime_tables(reader: LegacyDatabaseReader) -> dict[str, Any]:
+    """Read-only plan of the M1.5 runtime tables (used by --dry-run)."""
+    importer = RuntimeTableImporter(None, reader)  # type: ignore[arg-type]
+    return await importer.plan()
+
+
+async def _run_runtime_import(
+    args: argparse.Namespace,
+    reader: LegacyDatabaseReader,
+    store: Any,
+    report: dict[str, Any],
+    *,
+    document_id_map: dict[int, int],
+) -> list[Any]:
+    """Migrate the ported runtime tables through the frozen port methods.
+
+    The tool itself never writes those tables: the writes go through
+    DocumentStore.import_legacy_rows / rebuild_fts_table, whose SQL lives
+    in livingmemory/storage/**.
+    """
+    if not supports_runtime_migration(store):
+        report["runtime_tables"] = {
+            "status": "skipped",
+            "reason": (
+                "the target store does not implement the frozen M1.5 port "
+                "methods (import_legacy_rows / rebuild_fts_table); the runtime "
+                "tables were not migrated"
+            ),
+            "tables": [],
+        }
+        return []
+    importer = RuntimeTableImporter(
+        store, reader, batch_size=args.batch_size, resume=args.resume
+    )
+    result = await importer.run(document_id_map=document_id_map)
+    report["runtime_tables"] = result.as_dict()
+    report["relationship_integrity"] = {
+        "precheck": result.relations_precheck,
+        "postcheck": result.relations_postcheck,
+        "dangling_counts": {
+            pre["name"]: {
+                "precheck": int(pre.get("dangling", 0)),
+                "postcheck": int(
+                    next(
+                        (item.get("dangling", 0) for item in result.relations_postcheck
+                         if item.get("name") == pre["name"]),
+                        0,
+                    )
+                ),
+            }
+            for pre in result.relations_precheck
+        },
+    }
+    report["fts_rebuild"] = result.fts
+    migrated = {
+        item.table
+        for item in result.tables
+        if item.status != "absent-in-source"
+    }
+    _mark_migrated_tables(report, migrated)
+    return [error for item in result.tables for error in item.errors]
+
+
+def _mark_migrated_tables(report: dict[str, Any], migrated: set[str]) -> None:
+    """Drop the migrated tables from the "not migrated" list."""
+    remaining = [
+        item
+        for item in report.get("tables_not_migrated", [])
+        if item.get("name") not in migrated
+    ]
+    report["tables_not_migrated"] = remaining
+
+
+def _runtime_checksums_ok(report: dict[str, Any]) -> bool:
+    """Every migrated runtime table must match its expected checksum."""
+    runtime = report.get("runtime_tables")
+    if not isinstance(runtime, dict):
+        return True
+    for item in runtime.get("tables", []):
+        if item.get("status") == "absent-in-source":
+            continue
+        if not item.get("target_matches_expected", False):
+            return False
+    return True
+
+
+async def _run_import(args: argparse.Namespace, reader: LegacyDatabaseReader,                      store: Any, report: dict[str, Any]) -> None:
     await store.initialize()
     await store.migrate()
 
@@ -319,5 +448,17 @@ async def _run_import(args: argparse.Namespace, reader: LegacyDatabaseReader,
     report["valid_inferred"] = stats.valid_inferred
     report["supersede_chain"] = stats.as_dict()["supersede_chain"]
     report["failures_path"] = failures_path
+
+    runtime_errors = await _run_runtime_import(
+        args, reader, store, report, document_id_map=stats.id_map
+    )
+
+    failure_records = [
+        {"legacy_id": e.legacy_id, "doc_id": e.doc_id, "reason": e.reason}
+        for e in stats.errors
+    ] + [
+        {"table": e.table, "row_id": e.row_id, "reason": e.reason}
+        for e in runtime_errors
+    ]
+    _write_failures(failures_path, failure_records)
     report["status"] = "ok"
-    _write_failures(failures_path, stats.errors)

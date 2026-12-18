@@ -177,6 +177,8 @@ def test_port_method_signatures_match_the_freeze():
             "get_vector_generation": (("generation",), {"generation": None}, {"tx": None}, "IndexMetadata | None"),
             "list_vector_generations": ((), {}, {"states": None}, "list[IndexMetadata]"),
             "delete_vector_generation": (("generation",), {}, {"tx": None}, "bool"),
+            "import_legacy_rows": (("table", "columns", "rows"), {}, {"tx": None}, "int"),
+            "rebuild_fts_table": (("fts_table",), {}, {"batch_size": 2000, "tx": None}, "int"),
         },
         VectorIndex: {
             "initialize": ((), {}, {}, "None"),

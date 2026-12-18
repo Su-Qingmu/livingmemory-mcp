@@ -174,3 +174,139 @@ async def reconcile(
                 result.chain_broken += 1
 
     return result
+
+
+# ---------------------------------------------------------------------------
+# M1.5 relationship integrity (ADR-023)
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True, slots=True)
+class RelationSpec:
+    """One relation the M1.5 migration has to reconcile."""
+
+    name: str
+    child_table: str
+    child_column: str
+    parent_table: str
+    parent_column: str
+
+
+#: The relations required by ADR-023 (first seven) plus the additional
+#: document references that the import remaps into the new id space.
+RELATION_SPECS: tuple[RelationSpec, ...] = (
+    RelationSpec("memory_atoms.parent_memory_id -> documents.id",
+                 "memory_atoms", "parent_memory_id", "documents", "id"),
+    RelationSpec("graph_edges.source_node_id -> graph_nodes.id",
+                 "graph_edges", "source_node_id", "graph_nodes", "id"),
+    RelationSpec("graph_edges.target_node_id -> graph_nodes.id",
+                 "graph_edges", "target_node_id", "graph_nodes", "id"),
+    RelationSpec("graph_entries.edge_id -> graph_edges.id",
+                 "graph_entries", "edge_id", "graph_edges", "id"),
+    RelationSpec("graph_entry_nodes.entry_id -> graph_entries.id",
+                 "graph_entry_nodes", "entry_id", "graph_entries", "id"),
+    RelationSpec("graph_entry_nodes.node_id -> graph_nodes.id",
+                 "graph_entry_nodes", "node_id", "graph_nodes", "id"),
+    RelationSpec("messages.session_id -> sessions.session_id",
+                 "messages", "session_id", "sessions", "session_id"),
+    RelationSpec("memory_sources.memory_id -> documents.id",
+                 "memory_sources", "memory_id", "documents", "id"),
+    RelationSpec("graph_edges.source_memory_id -> documents.id",
+                 "graph_edges", "source_memory_id", "documents", "id"),
+    RelationSpec("graph_entries.source_memory_id -> documents.id",
+                 "graph_entries", "source_memory_id", "documents", "id"),
+    RelationSpec("graph_entries.vector_doc_id -> documents.id",
+                 "graph_entries", "vector_doc_id", "documents", "id"),
+    RelationSpec("external_api_idempotency.memory_id -> documents.id",
+                 "external_api_idempotency", "memory_id", "documents", "id"),
+)
+
+
+@dataclass(slots=True)
+class RelationResult:
+    """Counted result of one relation check (never silently dropped)."""
+
+    name: str
+    child_table: str = ""
+    child_column: str = ""
+    parent_table: str = ""
+    parent_column: str = ""
+    checked: int = 0
+    null_refs: int = 0
+    dangling: int = 0
+    #: rows of the child table that could not be imported at all
+    failed_rows: int = 0
+    #: references that could not be remapped into the new id space
+    unresolved_remap: int = 0
+    #: internal: the ids of every dangling child row (not serialized)
+    dangling_ids: list[Any] = field(default_factory=list)
+    samples: list[dict[str, Any]] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "child_table": self.child_table,
+            "child_column": self.child_column,
+            "parent_table": self.parent_table,
+            "parent_column": self.parent_column,
+            "checked": self.checked,
+            "null_refs": self.null_refs,
+            "dangling": self.dangling,
+            "failed_rows": self.failed_rows,
+            "unresolved_remap": self.unresolved_remap,
+            "samples": self.samples,
+        }
+
+
+def evaluate_relation(
+    spec: RelationSpec,
+    child_rows: Iterable[tuple[Any, Any]],
+    parent_ids: set[Any],
+    *,
+    extra_dangling: Iterable[tuple[Any, Any]] = (),
+    sample_limit: int = 5,
+) -> RelationResult:
+    """Count the dangling references of one relation.
+
+    child_rows: (child_id, referenced_value) pairs.
+    parent_ids: the set of valid parent keys.
+    extra_dangling: (child_id, referenced_value) pairs that stayed
+    dangling although their value happens to exist in the checked id
+    space (a remap that could not be resolved).
+    NULL references are counted separately (they are not dangling).
+    """
+    result = RelationResult(
+        name=spec.name,
+        child_table=spec.child_table,
+        child_column=spec.child_column,
+        parent_table=spec.parent_table,
+        parent_column=spec.parent_column,
+    )
+    # a composite primary key is a list, so membership uses a list here
+    seen_dangling: list[Any] = []
+    for child_id, value in child_rows:
+        if value is None:
+            result.null_refs += 1
+            continue
+        result.checked += 1
+        if value in parent_ids:
+            continue
+        result.dangling += 1
+        result.dangling_ids.append(child_id)
+        seen_dangling.append(child_id)
+        if len(result.samples) < sample_limit:
+            result.samples.append({
+                "child_id": child_id,
+                "missing_parent": value,
+            })
+    result.unresolved_remap = len(list(extra_dangling))
+    for child_id, value in extra_dangling:
+        if child_id in seen_dangling:
+            continue
+        result.dangling += 1
+        result.dangling_ids.append(child_id)
+        if len(result.samples) < sample_limit:
+            result.samples.append({
+                "child_id": child_id,
+                "missing_parent": value,
+            })
+    return result

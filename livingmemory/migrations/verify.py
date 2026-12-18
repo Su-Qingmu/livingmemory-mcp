@@ -21,16 +21,15 @@ from typing import Any, Iterable
 
 from livingmemory.ports.types import DocumentQuery
 
-from .documents_importer import convert_row
+from .documents_importer import ALL_STATUSES, convert_row
 from .legacy_reader import LegacyDocumentRow, LegacyDatabaseReader
 
-#: The reconciliation compares the WHOLE migrated row set.  A legacy
-#: database legitimately contains archived / superseded / deleted documents
-#: (they were migrated as well), while the default read query returns only
-#: the active rows.  Reading only those would report the migrated non-active
-#: rows as "missing in target" and fail the --validate gate on a migration
-#: that was in fact complete.
-ALL_STATUSES: tuple[str, ...] = ("active", "archived", "superseded", "deleted")
+#: The reconciliation compares the WHOLE migrated row set (see
+#: documents_importer.ALL_STATUSES): a legacy database legitimately contains
+#: archived / superseded / deleted documents (they were migrated as well),
+#: while the default read query returns only the active rows.  Reading only
+#: those would report the migrated non-active rows as "missing in target"
+#: and fail the --validate gate on a migration that was in fact complete.
 
 
 def aggregate_checksum(pairs: Iterable[tuple[str, str]]) -> str:

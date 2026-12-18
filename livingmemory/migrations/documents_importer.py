@@ -34,9 +34,16 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from livingmemory.ports.errors import InvalidRequestError, PortError
-from livingmemory.ports.types import MemoryDoc
+from livingmemory.ports.types import DocumentQuery, MemoryDoc
 
 from .legacy_reader import LegacyDocumentRow
+
+#: Every document status the migration paths have to see.  The default read
+#: query (DocumentQuery.statuses) is ("active",) - that default is the
+#: memory read semantics and is NOT changed; but the migration paths
+#: (resume snapshot, post-migration reconciliation) must look at every row
+#: they migrated, otherwise the non-active rows look like missing rows.
+ALL_STATUSES: tuple[str, ...] = ("active", "archived", "superseded", "deleted")
 
 #: Metadata keys promoted to physical columns. A converter failure leaves the
 #: value in metadata untouched (counted as unmapped) instead of losing it.
@@ -319,10 +326,18 @@ class DocumentsImporter:
         The legacy id is recovered from the metadata marker written during
         the first import, so a resumed run can still remap the supersede
         chain and the M1.5 runtime tables into the new id space.
+
+        The snapshot must cover EVERY migrated document, whatever its
+        status: the default read query only returns the active rows, which
+        would hide the superseded/archived/deleted ones - they would then
+        be re-imported instead of skipped, and their chain reference would
+        not be remapped.
         """
         existing: dict[str, int] = {}
         legacy_ids: dict[int, int] = {}
-        async for doc in self._store.iterate(None):
+        async for doc in self._store.iterate(
+            DocumentQuery(statuses=ALL_STATUSES)
+        ):
             existing[doc.doc_id] = int(doc.memory_id)
             legacy_id = doc.metadata.get("legacy_memory_id")
             if isinstance(legacy_id, int) and not isinstance(legacy_id, bool):

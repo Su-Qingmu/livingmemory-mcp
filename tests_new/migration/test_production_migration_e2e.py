@@ -62,7 +62,9 @@ def _legacy_db_with_fts_marker(path: Path) -> Path:
     return path
 
 
-def _migrate(legacy: Path, target: Path, report_path: Path) -> tuple[int, dict]:
+def _migrate(
+    legacy: Path, target: Path, report_path: Path, *extra: str
+) -> tuple[int, dict]:
     """Run the production migration CLI (it owns its own event loop)."""
     from livingmemory.migrations.cli import main as migrate_main
 
@@ -72,6 +74,7 @@ def _migrate(legacy: Path, target: Path, report_path: Path) -> tuple[int, dict]:
             "--target", str(target),
             "--report", str(report_path),
             "--validate",
+            *extra,
         ]
     )
     report = json.loads(report_path.read_text(encoding="utf-8"))
@@ -216,6 +219,41 @@ def test_production_migration_preserves_every_cell_except_registered_transformat
         fts["livingmemory_graph_entries_fts"]["fts_rows"]
         == EXPECTED_TABLE_ROW_COUNTS["graph_entries"]
     )
+
+
+def test_resume_skips_every_document_including_superseded(tmp_path):
+    """Regression: the resume snapshot must see the non-active documents.
+
+    The default read query only returns the active rows, so the superseded
+    documents looked like new rows: they were re-imported instead of being
+    skipped, and their chain reference was not remapped.  The importer
+    explicitly documents that the snapshot exists to remap the supersede
+    chain, so the status filter defeated its own purpose.
+    """
+    legacy = tmp_path / "legacy-full.db"
+    build_legacy_full_db(legacy)
+    target = tmp_path / "standalone.db"
+
+    code, first = _migrate(legacy, target, tmp_path / "report-1.json")
+    assert code == 0, first
+    assert first["migrated"] == 13
+    assert first["skipped"] == 0
+
+    code, second = _migrate(
+        legacy, target, tmp_path / "report-2.json", "--resume"
+    )
+    assert code == 0, second
+    # every document is recognised as already imported - including the
+    # superseded ones (the fixture holds 2 of them)
+    assert second["migrated"] == 0
+    assert second["skipped"] == 13
+    assert second["checksum_match"] is True
+    assert second["verification"]["chain_broken"] == 0
+
+    runtime = second["runtime_tables"]
+    assert runtime["imported"] == 0
+    assert runtime["skipped"] == sum(EXPECTED_TABLE_ROW_COUNTS.values())
+    assert runtime["failed"] == 0
 
 
 def test_reconcile_sees_superseded_documents_on_the_real_store(tmp_path):

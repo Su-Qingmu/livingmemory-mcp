@@ -1,0 +1,82 @@
+
+=== §1 SDK import + API shape ===
+[PASS] (§1) mcp==2.3.0 and mcp-types==2.3.0 importable :: mcp=2.3.0 mcp-types=2.3.0 python=3.14.2
+[PASS] (§1) MCPServer (mcp.server.mcpserver) is the v2 server class :: mcp.server exports: MCPServer, Server, NotificationOptions, InitializationOptions, CacheHint
+[PASS] (§1) MCPServer entry points present :: methods=tool,streamable_http_app,sse_app,run,run_stdio_async,run_streamable_http_async
+[PASS] (§1) FastMCP removed in v2 (clear migration error) :: No module named 'mcp.server.fastmcp'. This is mcp 2.x, where FastMCP was renamed to MCPServer (from mcp.server.mcpserver import MCPServer) and other APIs changed; see the migration...
+[PASS] (§1) protocol version registry :: HANDSHAKE=['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25'] MODERN=['2026-07-28'] LATEST=2026-07-28 LATEST_HANDSHAKE=2025-11-25 OLDEST=2024-11-05 KNOWN=['2024-11-05', '2025-03-26', '2025-06-18', '2025-11-25', '2026-07-28']
+[PASS] (§1) 2026-07-28 is natively supported by SDK 2.3.0 :: MODERN_PROTOCOL_VERSIONS=('2026-07-28',); modern era = stateless per-request envelope (server/discover, no initialize, no Mcp-Session-Id)
+[PASS] (§1) TransportSecuritySettings is built into the SDK :: fields=['allowed_hosts', 'allowed_origins', 'enable_dns_rebinding_protection']
+[PASS] (§1) high-level Client supports mode=legacy|auto|'2026-07-28' and transport headers :: mcp exports Client, ClientSession, StdioServerParameters, stdio_client, streamable_http_client
+
+=== §2 Streamable HTTP + §5 Origin + §6 Token (mcp-only server) ===
+[PASS] (§2) uvicorn Streamable HTTP server started :: port=43424 process-start-to-listening=893.4 ms
+[PASS] (§2) legacy initialize (2025-06-18 offer) responds 200 JSON :: HTTP 200 ct=application/json negotiatedVersion=2025-06-18 serverInfo={"name": "livingmemory-spike", "version": "0.0.1"} sessionIdHeader=None 17.0 ms
+[PASS] (§2) legacy tools/list returns the 2 registered tools :: HTTP 200 names=['health_check', 'search_memory'] 15.3 ms search_memory.inputSchema={"properties": {"query": {"title": "Query", "type": "string"}, "k": {"default": 5, "title": "K", "type": "integer"}}, "required": ["query"], "type": "object", "title": "search_memoryArguments"}
+[PASS] (§2) legacy tools/call health_check succeeds :: HTTP 200 {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"text": "{\n \"status\": \"ok\",\n \"service\": \"livingmemory-spike\",\n \"storage\": \"stub\",\n \"vector\": \"disabled\",\n \"sdk\": \"mcp\"\n}", "type": "text"}], "isError": false, "structuredContent": {"status": "ok", "service": "livingmemory-... 14.8 ms
+[PASS] (§2) modern 2026-07-28 tools/list (no initialize, no session id) returns 2 tools :: HTTP 200 names=['health_check', 'search_memory'] sessionIdHeader=None 14.9 ms
+[PASS] (§2) modern 2026-07-28 tools/call search_memory succeeds :: HTTP 200 {"content": [{"text": "{\n \"query\": \"hello world\",\n \"k\": 2,\n \"degraded\": true,\n \"vector\": \"disabled\",\n \"hits\": [\n {\n \"memory_id\": \"mem-1\",\n \"score\": 1.0,\n \"excerpt\": \"[spike stub] hello world\"\n },\n {\n \"memory_id\": \"mem-2\",\n \"score\": 0.9,\n \"excerpt\": \"[spike stub] hello worl... 15.9 ms
+[PASS] (§2) modern server/discover advertises 2026-07-28 :: HTTP 200 supportedVersions=['2026-07-28'] 14.9 ms
+[PASS] (§2) legacy tools/call search_memory succeeds (stub hits) :: HTTP 200 {"jsonrpc": "2.0", "id": 14, "result": {"content": [{"text": "{\n \"query\": \"hello world\",\n \"k\": 2,\n \"degraded\": true,\n \"vector\": \"disabled\",\n \"hits\": [\n {\n \"memory_id\": \"mem-1\",\n \"score\": 1.0,\n \"excerpt\": \"[spike stub] hello world\"\n },\n {\n \"memory_id\": \"mem-2\",... 16.1 ms
+
+--- §5 Origin / Host validation ---
+[PASS] (§5) no Origin header -> accepted (same-origin/non-browser client) :: HTTP 200
+[PASS] (§5) allowed Origin http://127.0.0.1:<port> -> accepted :: HTTP 200
+[PASS] (§5) malicious Origin http://evil.example -> rejected 403 by SDK :: HTTP 403 body=Invalid Origin header
+[PASS] (§5) Origin http://127.0.0.1:9999 accepted via wildcard-port allowed_origins (note for M3) :: HTTP 200 (SDK wildcard 'http://127.0.0.1:*' matches any loopback port; pin exact origins if undesired)
+[PASS] (§5) malicious Host: evil.example -> rejected 421 by SDK :: HTTP 421 body=Invalid Host header
+
+--- §6 Bearer token auth ---
+[PASS] (§6) no Authorization -> 401 with WWW-Authenticate :: HTTP 401 WWW-Authenticate='Bearer realm="livingmemory-mcp"' body={"error":"unauthorized","message":"Missing or invalid Bearer token"}
+[PASS] (§6) wrong Bearer token -> 401 :: HTTP 401
+[PASS] (§6) correct Bearer token -> tools/list returns 2 tools :: HTTP 200 names=['health_check', 'search_memory'] 16.2 ms
+[PASS] (§6) correct Bearer token -> tools/call search_memory returns stub result :: HTTP 200 {"content": [{"text": "{\n \"query\": \"token ok\",\n \"k\": 1,\n \"degraded\": true,\n \"vector\": \"disabled\",\n \"hits\": [\n {\n \"memory_id\": \"mem-1\",\n \"score\": 1.0,\n \"excerpt\": \"[spike stub] token ok\"\n }\n ]\n}", "type": "text"}], "isError": false, "structuredC... 15.7 ms
+[PASS] (§2) tools/list latency (20 sequential, loopback, stateless JSON) :: min=14.03 ms avg=15.40 ms p95=16.82 ms max=17.10 ms
+
+--- §2/6 SDK client (mcp.Client) checks ---
+[PASS] (§6) SDK client without token is rejected :: MCPError: Server returned an error response
+[PASS] (§2) SDK Client mode='legacy' initialize + tools/list + tools/call :: protocol_version=2025-11-25 connect=5.0 ms names=['health_check', 'search_memory'] call={"content": [{"type": "text", "text": "{\n \"query\": \"sdk legacy\",\n \"k\": 2,\n \"degraded\": true,\n \"vector\": \"disabled\",\n \"hits\": [\n {\n \"memory_id\": \"mem-1\",\n \"score\": 1.0,\n \"excerpt\": \"[spike stub] sdk legacy\"\n },\n {\n \"memory_i...
+[PASS] (§2) SDK Client mode='auto' negotiates 2026-07-28 via server/discover :: protocol_version=2026-07-28 connect=2.4 ms names=['health_check', 'search_memory'] health={"meta": {"io.modelcontextprotocol/serverInfo": {"name": "livingmemory-spike", "version": "0.0.1"}}, "content": [{"type": "text", "text": "{\n \"status\": \"ok\",\n \"service\": \"... search={"meta": {"io.modelcontextprotocol/serverInfo": {"name": "livingmemory-spike", "version": "0.0.1"}}, "content": [{"type": "text", "text": "{\n \"query\": \"sdk modern\",\n \"k\": 1,\n \"degraded\": true,\n \"vector\": \"...
+
+--- extra: SDK default stateful mode probe (--stateful) ---
+[PASS] (§2) stateful SDK default: initialize returns Mcp-Session-Id header :: HTTP 200 mcp-session-id='db64d16a0a344d4bbf5d03894af2135c' negotiatedVersion=2025-06-18 5.4 ms
+[PASS] (§2) stateful: notifications/initialized with session id accepted (202) :: HTTP 202 body=
+[PASS] (§2) stateful: tools/list WITHOUT session id is rejected :: HTTP 400 body={"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Bad Request: Missing session ID"}}
+[PASS] (§2) stateful: tools/list WITH Mcp-Session-Id returns 2 tools :: HTTP 200 names=['health_check', 'search_memory'] 20.7 ms
+
+=== §3 Coexistence: unified (one ASGI app/port) ===
+[PASS] (§3) unified ASGI server started :: port=43552 startup=898.1 ms
+[PASS] (§3) unified: REST GET /page/external/health on the same port :: HTTP 200 {"status": "ok", "service": "livingmemory-rest-stub", "vector": "disabled"} 16.4 ms
+[PASS] (§3) unified: REST without token -> 401 (shared auth middleware) :: HTTP 401
+[PASS] (§3) unified: REST POST /page/external/recall on the same port :: HTTP 200 {"status": "ok", "query": "unified rest recall", "degraded": true, "results": []} 2.8 ms
+[PASS] (§3) unified: MCP POST /mcp initialize on the same port :: HTTP 200 negotiatedVersion=2025-06-18 5.2 ms
+[PASS] (§3) unified: MCP tools/list on the same port :: HTTP 200 names=['health_check', 'search_memory'] 3.8 ms
+[PASS] (§3) unified: MCP Origin guard still active (evil Origin -> 403) :: HTTP 403
+[PASS] (§3) unified: MCP modern 2026-07-28 tools/list on the same port :: HTTP 200 names=['health_check', 'search_memory'] 2.8 ms
+[PASS] (§3) unified latency (20 each, loopback) :: MCP tools/list avg=14.51 ms p95=18.01 ms; REST /health avg=13.61 ms p95=22.76 ms
+
+--- §3 Coexistence: split (stdlib ThreadingHTTPServer REST + uvicorn MCP, separate ports) ---
+[PASS] (§3) split stdlib REST + uvicorn MCP servers started :: rest_port=43559 mcp_port=43560 startup=901.8 ms
+[PASS] (§3) split: REST GET /page/external/health on rest port (stdlib server) :: HTTP 200 {"status": "ok", "service": "livingmemory-rest-stub", "vector": "disabled"} 15.1 ms
+[PASS] (§3) split: REST without token -> 401 (stdlib handler auth) :: HTTP 401
+[PASS] (§3) split: REST POST /page/external/recall on rest port :: HTTP 200 {"status": "ok", "query": "split recall", "degraded": true, "results": []} 13.0 ms
+[PASS] (§3) split: MCP tools/list on mcp port (independent uvicorn) :: HTTP 200 names=['health_check', 'search_memory'] 4.0 ms
+python.exe : [livingmemory-stdio-spike] starting stdio thin proxy (SDK MCPServer.run(transport='stdio'))
+所在位置 行:1 字符: 216
++ ... cp_sdk_v2'; & 'D:\SQM\desktop\gowork\LM-MCP\.venvs\lm-mcp-spike\Scrip ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ([livingmemory-s...sport='stdio')):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+
+=== §4 stdio coexistence: SDK stdio thin proxy -> authoritative REST ===
+[PASS] (§4) SDK stdio proxy (MCPServer.run(transport='stdio')) connects and lists 2 tools :: protocol_version=2026-07-28 connect(stdio spawn+handshake)=679.0 ms names=['health_check', 'search_memory']
+[PASS] (§4) SDK stdio proxy tools/call forwards to authoritative HTTP REST :: health={"meta": {"io.modelcontextprotocol/serverInfo": {"name": "livingmemory-stdio-spike", "version": "0.0.1"}}, "content": [{"type": "text", "text": "{\"status\": \"ok\", \"service\": \"livingmemory-rest-s... search={"meta": {"io.modelcontextprotocol/serverInfo": {"name": "livingmemory-stdio-spike", "version": "0.0.1"}}, "content": [{"type": "text", "text": "{\"status\": \"ok\", \"query\": \"stdio to rest\", \"degraded\": true, \"re...
+[livingmemory-mcp] bridge ready; waiting for JSON-RPC on stdin
+
+--- §4 option 1: upstream zero-dependency stdio bridge (read-only run) ---
+[PASS] (§4) upstream stdio bridge reachable by SDK 2.3.0 Client mode='auto' (discover rejected -> legacy fallback) :: protocol_version=2025-11-25 (bridge echoes the client's offered handshake version; its source pins 2024-11-05) connect=121.2 ms names=['list_personas', 'save_memory', 'search_memory']
+[PASS] (§4) upstream stdio bridge forwards search_memory to authoritative REST /recall :: result={"content": [{"type": "text", "text": "{\"status\": \"ok\", \"query\": \"legacy bridge to rest\", \"degraded\": true, \"results\": []}"}], "is_error": false, "result_type": "complete"}
+
+=== SUMMARY ===
+total=51 passed=51 failed=0

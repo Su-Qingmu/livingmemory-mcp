@@ -202,3 +202,17 @@ W2 启动前建议主架构师先做两件小事（不影响启动）：补 livi
 - WAL 绕过（设 journal_mode 后执行一次空 `BEGIN IMMEDIATE; COMMIT`）**只在启动路径 `apply_journal_mode=True` 且 journal_mode=WAL 时执行**，热路径连接不触发。
 - MCP Spike 报告（44.7KB / 399 行）已通读，结尾为「M3 实施建议清单 + 实测依赖清单」，无截断。
 - CI 布局副本（reference/AstrBot/data/plugins/astrbot_plugin_livingmemory）当前为**脏状态**（`.coveragerc` 已修改 + 新增 livingmemory/、tests_new/、spikes/、docs/standalone/ 未跟踪），这是本轮为做回归验证同步主分支内容的结果；下次基线对比前需恢复或书面记录其状态。
+
+## 10. 负责人决策与后续批次（2026-12-19）
+
+| 决策 | 内容 | 落点 |
+| --- | --- | --- |
+| `.coveragerc` omit | **保留**（负责人批准）。这是移植分支中唯一被改动的上游已跟踪文件，理由与备选方案已在 implementation-roadmap.md 登记 | ADR-023 决策 1 |
+| 「102 个新增测试项」 | 定性为**人工观察的印象数**；实测 collect = 1763 + 2 deselected，与 M0.1 基线逐项吻合，**无 102 项增量**；文档维持如实表述 | ADR-023 决策 2 |
+| 批次顺序 | **先补全表迁移（M1.5），再开 W2**；M1.5 把图谱/原子/会话/档案/来源等表全部搬入新库并给出关系完整性对账 | ADR-023 决策 3；implementation-roadmap.md「M1.5 批次」 |
+
+**M1.5 的契约扩展**：`DocumentStore` 新增 `import_legacy_rows(...)` 与 `rebuild_fts_table(...)` 两个迁移专用方法（ADR-023、ports-contract.md §11），使迁移工具**不直接写业务表 SQL**，全部 SQL 仍收敛在 storage 层。
+
+> **当前主分支状态说明（批次中间态，非回归）**：端口扩展已合入（`ad20d7d`），实现由 W1-migrate-ext 交付。因此主分支此刻有 **5 个失败**：`tests_new/storage/test_storage_lifecycle.py::test_isinstance_frozen_port` 与 `tests_new/integration/test_end_to_end.py` 的适配器结构检查等——它们断言真实适配器满足冻结端口，而两个新方法尚未实现。M1.5 实现合入后自动转绿。期间不得通过删除或弱化这些断言规避。
+
+> **子代理模型**：自 2026-12-19 起统一 `custom_provider:nvidia/minimaxai/minimax-m3.1-flash`（负责人指定，该模型无 thinking effort 档位）。

@@ -83,3 +83,21 @@
 6. 与 W1-migrate 同批的测试夹具扩展到含图谱与 atoms 的合成老库。
 
 **排期**：M1.5 通过后启动 W2（引擎解耦）。契约扩展见 ADR-023 与 ports-contract.md §11。
+---
+
+## M1.5 批次完成状态（2026-12-19，主架构师，追加式）
+
+M1.5 批次已交付并合入主分支（`3f361b7` → 合并点 `75a8893` → 集成修复 `f09ad68`），证据见 `docs/standalone/m1-batch15-report.md`。
+
+上表 6 条验收条件的实际判定：
+
+1. ✅ 源库全程只读（迁移前后字节一致，已实测）；
+2. ⚠️ 每表行数一致 ✅；但「按主键排序后的内容 sha256 一致」**收窄一处**——`atom_store_fts_state.fts_format` 按目标库口径改写为 `tokenized`（ADR-023 A4），该表其余键值逐字相等，其余 12 张数据表逐字相等；
+3. ✅ 关系完整性逐条计数并写进报告（precheck == postcheck，合计 10 条悬空；另补齐 `memory_profile_history.profile_id → memory_profiles.id`）；
+4. ✅ FTS 重建后行数与基表一致（`memory_atoms_fts` 7/7、`livingmemory_graph_entries_fts` 5/5）；
+5. ✅ dry-run / 逐行失败报告 / `--resume` 幂等 / 对账报告全部可用（`--resume` 端到端实测：第二次 imported=0 / skipped=56，退出码 0）；
+6. ✅ 测试夹具已扩展到含图谱与 atoms 的合成老库（13 张可移植表 / 56 行）。
+
+**集成中发现并修复的产品缺陷**：`livingmemory/migrations/verify.py` 的目标端读取此前用默认查询（只返回 active），导致含 superseded 行的老库被误判「目标缺失」并卡死工具自身的 `--validate` 门禁；该缺陷被迁移测试假实现（忽略状态过滤）掩盖了一个批次，已修复并加回归用例（详见报告 §5）。
+
+**下一步**：M1.5 通过 → **W2 引擎解耦**具备启动条件（尚未启动）。

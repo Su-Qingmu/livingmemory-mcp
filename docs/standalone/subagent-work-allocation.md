@@ -57,3 +57,17 @@
 3. `tests_new/storage/**`、`tests_new/vector/**`、`tests_new/migration/**` 属各自 W1 任务的单元测试；W3 只写其余子目录，互不重叠。
 4. 所有 Worker 交付前跑：`python -m livingmemory.ports.selftest` 与各自测试；并在报告里写明使用的 Python 解释器绝对路径。
 > **注（2026-12-18，主架构师）**：本节「移植分支只新增目录，不改动上游既有文件」有一处已记录的例外——上游 .coveragerc 的 omit 追加了 livingmemory/*、tests_new/*，理由与备选方案见 implementation-roadmap.md「M1 第一批后更正注记」更正 2。该例外待负责人确认。
+
+---
+
+## 6. M1.5 批次文件所有权（2026-12-19）
+
+| 任务 | 分支 / worktree | 允许写入（独占） | 只读 | 禁止 |
+| --- | --- | --- | --- | --- |
+| 主架构师 | `standalone/mcp-service` | `livingmemory/ports/**`、`docs/standalone/**` | — | 业务实现 |
+| W1-migrate-ext | `m1/m15-migrate` → `wt-m15-migrate` | `livingmemory/storage/{legacy_import.py,document_store.py}`、`livingmemory/migrations/**`、`scripts/migrate_legacy_db.py`、`tests_new/storage/legacy_import*` | `livingmemory/ports/**`（只读） | 改上游文件；直接对源库写；改 `livingmemory/vector/**` |
+| W3-ext | `m1/m15-tests` → `wt-m15-tests` | `tests_new/{fixtures,parity,integration}/**` | 全部 | 改上游 `tests/**`、根 `pytest.ini`、`.coveragerc`、`livingmemory/**` |
+
+规则沿用 §4：契约文件（ports / ADR / schema / identity）由主架构师独占；Worker 不得直接修改其他 Worker 的文件；不得用覆盖文件解决冲突；所有集成修改由主架构师审查。
+
+> **模型**：自 2026-12-19 起子代理统一使用 `custom_provider:nvidia/minimaxai/minimax-m3.1-flash`（负责人指定；该模型无 thinking effort 档位）。

@@ -148,3 +148,24 @@ DocumentStore.initialize() → DocumentStore.migrate() → VectorIndex.initializ
 **动机**：冻结稿 v1 未提供向量代际元数据的写入通道，而 VectorIndex 适配器不得自开 SQLite 连接（违反 ADR-005 单写连接与「存储实现唯一」门禁）。
 
 **修订**：DocumentStore 增加 6 个向量代际方法（create / update / activate / get / list / delete_vector_generation），所有 vector_index_generations 的 SQL 仍集中在 storage 层；livingmemory/vector/** 只调用这些方法（跨包依赖方向：vector → DocumentStore 端口，不反向）。ADR-022 已记录该修订，冻结点其余内容不变。
+
+## 11. 冻结修订 A2：M1.5 全表迁移用的两个存储方法（2026-12-19，ADR-023）
+
+**动机**：M1.5 要把图谱/原子/会话等上游运行时表搬进新库。若让迁移工具自己写业务表 SQL，就会出现第二套存储实现（违反「存储实现唯一」门禁）；若为此新增一整套表访问端口，则八端口清单被稀释。
+
+**方案**：在 DocumentStore 上增加两个**迁移专用**方法，语义窄、可用白名单机械校验：
+
+| 方法 | 签名 | 语义 |
+| --- | --- | --- |
+| import_legacy_rows | `(table, columns, rows, *, tx=None) -> int` | 向一张**被移植的运行时表**批量 INSERT；表名必须在 `PORTABLE_LEGACY_TABLES` 内；列必须存在于该表 DDL；行宽必须一致；普通 INSERT（不 upsert）→ 唯一键冲突抛 ConflictError 并整体回滚；**不解析外键**（调用方按父→子顺序导入并自行报告悬空引用）；返回插入行数 |
+| rebuild_fts_table | `(fts_table, *, batch_size=2000, tx=None) -> int` | 从基表重建一个被移植的 FTS 索引；表名必须在 `PORTABLE_FTS_TABLES` 内；内容为 kernel 预处理文本（jieba 词元 + CJK 二字组），与冻结 schema 的 `tokenize='unicode61'` 一致；分批且可重复执行不产生重复行；返回索引行数 |
+
+**冻结集合**：
+
+- `PORTABLE_LEGACY_TABLES`：memory_atoms、atom_store_fts_state、graph_nodes、graph_edges、graph_entries、graph_entry_nodes、memory_sources、memory_profiles、memory_profile_history、sessions、messages、external_api_keys、external_api_idempotency。
+- `PORTABLE_FTS_TABLES`：memory_atoms_fts、livingmemory_graph_entries_fts。
+- 冻结核心对象（documents、livingmemory_memories_fts、lm_schema_version、vector_index_generations）**不在**上述集合内：它们由各自的专用方法管理。
+
+**错误语义**：表/列未知、行宽不符 → InvalidRequestError；唯一键冲突 → ConflictError；busy/磁盘满 → TransientError；生命周期违规 → ClosedError。
+
+**所有权**：`livingmemory/ports/**` 仍由主架构师独占；实现落在 `livingmemory/storage/**`；测试落在 `tests_new/storage/**`（W1）与 `tests_new/{fixtures,parity,integration}/**`（W3）。

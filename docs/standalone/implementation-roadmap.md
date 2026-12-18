@@ -63,3 +63,23 @@
 > **更正 1（Python 基线）**：上文 §1 的「M1 开发/测试基线 = Python 3.12 独立环境」**已被 ADR-013 二次修订取代**（见 architecture-decisions.md：V1 开发/运行基线 = **Python 3.14（本机 3.14.2）**，**3.12 为兼容下限**），并由 ADR-021（CI 双版本矩阵）保证向下兼容。上文 §1 的依赖表述同理按 ADR-020 校正（httpx2 而非 httpx、anyio>=4.10 仅在 Python>=3.14 时）。
 > **更正 2（.coveragerc 属唯一被改动的上游已跟踪文件）**：移植分支新增了 livingmemory/、tests_new/、spikes/ 三个目录，而上游 .coveragerc 的 `source = .` 会把它们计入插件 84% 覆盖率门禁。为保持「原插件门禁只量插件代码」，主架构师在 .coveragerc 的 `omit` 追加了两行（livingmemory/*、tests_new/*，并附注释说明）。这是**对上游已跟踪文件的唯一改动**，与 module-migration-map §6「移植分支只新增目录、不改动上游既有文件」存在偏差，特此记录并提请负责人确认；若负责人要求零偏差，替代方案是回退该文件并改为在 standalone workflow 中用 `--rcfile=tests_new/coveragerc-standalone.ini` 传参（但上游 test.yml 的插件 job 会因此把新目录计入覆盖率）。
 > **更正 3（第一批实际完成范围）**：M1 第一批已交付 W1-core / W1-vector / W1-migrate / W3 与 MCP Spike（详见 m1-batch1-report.md），其中**图谱/atoms 等非 documents 表本批只做结构与行数对账并明确标注未迁移**，Recall@5 真实对拍与 Graph 路验证属 W2 之后范围。
+
+---
+
+## M1.5 批次：全表迁移（2026-12-19 负责人决策：先补全表迁移再开 W2）
+
+**目标**：把 documents 之外的被移植运行时表全部搬入新库，并给出关系完整性对账证据（补齐完成条件 3）。
+
+**范围**：memory_atoms(+memory_atoms_fts) / atom_store_fts_state / graph_nodes / graph_edges / graph_entries(+livingmemory_graph_entries_fts) / graph_entry_nodes / memory_sources / memory_profiles(+history) / sessions / messages / external_api_keys(+idempotency)。
+
+**不做**：external_api_keys → tokens/grants 的身份模型改造（属 M2 identity）；`db_version` / `migration_status` 不搬（新库用自己的 lm_schema_version）。
+
+**验收**：
+1. 源库全程只读（迁移前后字节一致）；
+2. 每表行数一致 + 按主键排序后的内容 sha256 一致；
+3. 关系完整性：atoms.parent_memory_id→documents.id、graph_edges.source/target_node_id→graph_nodes.id、graph_entries.edge_id→graph_edges.id、graph_entry_nodes→graph_entries/graph_nodes、messages.session_id→sessions.session_id 的悬空引用**逐条计数并写进报告**（不得静默丢弃）；
+4. FTS 重建后行数与基表一致，且可被检索命中；
+5. dry-run / 逐行失败报告 / --resume 幂等 / 对账报告全部沿用 M1.5 既有能力；
+6. 与 W1-migrate 同批的测试夹具扩展到含图谱与 atoms 的合成老库。
+
+**排期**：M1.5 通过后启动 W2（引擎解耦）。契约扩展见 ADR-023 与 ports-contract.md §11。

@@ -54,6 +54,33 @@ from __future__ import annotations
 from typing import AsyncContextManager, AsyncIterator, Callable, Protocol, Sequence, runtime_checkable
 
 from .context import TxHandle
+
+# Tables the migration tool may bulk-import (ADR-023).  These are the ported
+# upstream runtime tables; the frozen core objects (documents, FTS tables,
+# lm_schema_version, vector_index_generations) are managed by their own
+# dedicated methods and are therefore NOT listed here.
+PORTABLE_LEGACY_TABLES: frozenset[str] = frozenset(
+    {
+        "memory_atoms",
+        "atom_store_fts_state",
+        "graph_nodes",
+        "graph_edges",
+        "graph_entries",
+        "graph_entry_nodes",
+        "memory_sources",
+        "memory_profiles",
+        "memory_profile_history",
+        "sessions",
+        "messages",
+        "external_api_keys",
+        "external_api_idempotency",
+    }
+)
+
+# FTS indexes that can be rebuilt from their base table.
+PORTABLE_FTS_TABLES: frozenset[str] = frozenset(
+    {"memory_atoms_fts", "livingmemory_graph_entries_fts"}
+)
 from .types import (
     DocumentQuery,
     FtsHit,
@@ -229,4 +256,51 @@ class DocumentStore(Protocol):
 
     async def delete_vector_generation(self, generation: int, *, tx: TxHandle | None = None) -> bool:
         """Delete a retired/failed generation row (active rows are refused -> ConflictError)."""
+        ...
+
+    # -- legacy bulk import (M1.5 batch; ADR-023) -------------------------
+    # Migration support only: the storage layer owns every SQL statement for
+    # the ported runtime tables, so the migration tool never touches business
+    # tables directly (no second storage implementation).
+    async def import_legacy_rows(
+        self,
+        table: str,
+        columns: Sequence[str],
+        rows: Sequence[Sequence[object]],
+        *,
+        tx: TxHandle | None = None,
+    ) -> int:
+        """Bulk-insert rows into one ported runtime table.
+
+        * `table` must be one of PORTABLE_LEGACY_TABLES (see below); any
+          other name -> InvalidRequestError.
+        * `columns` must exist in that table (validated against the table's
+          own DDL) and every row must have exactly that width -> otherwise
+          InvalidRequestError.
+        * Plain INSERT (no upsert): a duplicate primary key / unique value
+          raises ConflictError and the whole batch is rolled back.
+        * Foreign-key relations are NOT resolved here. The caller imports
+          parents first (documents -> atoms / graph_nodes -> graph_edges ->
+          graph_entries -> graph_entry_nodes -> sessions -> messages) and
+          reports dangling references itself.
+        * The call is one transaction (or joins `tx`); returns the number of
+          inserted rows.
+        """
+        ...
+
+    async def rebuild_fts_table(
+        self,
+        fts_table: str,
+        *,
+        batch_size: int = 2000,
+        tx: TxHandle | None = None,
+    ) -> int:
+        """Rebuild a ported FTS index from its base table; returns rows indexed.
+
+        * `fts_table` must be one of PORTABLE_FTS_TABLES; anything else ->
+          InvalidRequestError.
+        * Content is the kernel-preprocessed text (jieba tokens + CJK bigrams),
+          matching the tokenize='unicode61' DDL in the frozen schema.
+        * Batched and resumable: re-running must not duplicate rows.
+        """
         ...

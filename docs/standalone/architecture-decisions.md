@@ -119,3 +119,11 @@
 - **门禁**：`python -m livingmemory.ports.selftest`；`livingmemory/ports` 与 `livingmemory/core` 禁 import sqlite3/aiosqlite/faiss；W3 在 `tests_new/contract/` 做契约测试。
 - **W2 启动条件**：本 ADR + ports 文件 + 契约测试齐备后由主架构师放行。
 - **修订 A1（同日，启动 W1 前）**：DocumentStore 增补 6 个向量代际元数据方法（create/update/activate/get/list/delete_vector_generation），使 livingmemory/vector/** 不必自开 SQLite 连接（守 ADR-005 单写连接与「存储实现唯一」门禁）；其余冻结点不变。详见 ports-contract.md §10。
+
+### ADR-023 负责人决策与 M1.5 批次（2026-12-19，追加式）
+
+- **决策 1（.coveragerc 偏差获批）**：上游 `.coveragerc` 的 `omit` 追加 `livingmemory/*`、`tests_new/*` 两行**保留**（负责人 2026-12-19 批准）。理由：上游 `source = .` 会把新增目录计入插件 84% 覆盖率门禁；该文件是移植分支中**唯一被改动的上游已跟踪文件**，已在 implementation-roadmap.md 与 subagent-work-allocation.md 中登记。
+- **决策 2（「102 个新增测试项」定性）**：该数字为**人工观察的印象数**，不是实测增量。实测（CI 布局 `pytest --collect-only -q`）= **1763 collected + 2 deselected**，与 M0.1 基线（1762 passed + 1 failed + 2 deselected）逐项吻合，**无 102 项新增**。文档维持如实表述，不再追查来源。
+- **决策 3（批次顺序）**：**先补全表迁移，再开 W2**。M1.5 批次目标：把 `memory_atoms` / `graph_nodes` / `graph_edges` / `graph_entries` / `graph_entry_nodes` / `memory_sources` / `memory_profiles(+history)` / `sessions` / `messages` / `external_api_keys(+idempotency)` 全部搬入新库，并重建 `memory_atoms_fts` 与 `livingmemory_graph_entries_fts`，附**关系完整性对账**（atoms.parent_memory_id→documents.id、graph_edges 两端→graph_nodes、graph_entries.edge_id→graph_edges、graph_entry_nodes→entries/nodes、messages.session_id→sessions）。W2 在 M1.5 通过后启动。
+- **契约扩展（本批次新增）**：`DocumentStore` 增加两个**迁移专用**方法（ADR-023 §11 of ports-contract.md）：`import_legacy_rows(table, columns, rows, *, tx=None)` 与 `rebuild_fts_table(fts_table, *, batch_size=2000, tx=None)`；可批量导入的表集合由 `livingmemory.ports.document_store.PORTABLE_LEGACY_TABLES` / `PORTABLE_FTS_TABLES` 冻结。目的：迁移工具**不直接写业务表**，所有 SQL 仍收敛在 storage 层（守「存储实现唯一」门禁）。
+- **子代理模型**：自本决策起，子代理统一使用 `custom_provider:nvidia/minimaxai/minimax-m3.1-flash`（负责人指定；该模型在 NVIDIA 目录无 thinking effort 档位，派工时不带 effort 参数）。

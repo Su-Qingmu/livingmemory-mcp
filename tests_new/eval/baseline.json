@@ -1,0 +1,10 @@
+{
+  "_comment": "Offline recall-quality baseline (deterministic char-bigram embedding over the synthetic corpus in harness.py). Guards harness/stack regressions, NOT real semantic quality - see the ADR-015 parity layer for engine-vs-engine accounting.",
+  "recall@5": 1.0,
+  "mrr@10": 1.0,
+  "ndcg@5": 1.0,
+  "negative_queries": 2,
+  "negative_injection_rate": 0.0,
+  "p95_ms_measured": 0.075,
+  "tolerance": 0.02
+}

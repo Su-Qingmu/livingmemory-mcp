@@ -21,7 +21,7 @@ from dataclasses import dataclass
 
 import pytest
 
-from livingmemory.ports import MemoryDoc
+from livingmemory.ports import DocumentQuery, MemoryDoc
 from tests_new.fixtures.legacy_db import DEFAULT_DATASET, export_staging_jsonl, load_staging_jsonl
 
 
@@ -129,7 +129,12 @@ async def reconcile_import(rows, store, *, expected_checksum=None):
     # pass 3: reconcile the store against the source rows
     mismatches = []
     missing = []
-    stored_rows = await store.list()
+    # List every status: the reconciliation must see imported rows even when
+    # they are archived / superseded (the default DocumentQuery only lists
+    # active rows, which would report those rows as missing).
+    stored_rows = await store.list(
+        DocumentQuery(statuses=("active", "archived", "superseded", "deleted"))
+    )
     by_doc_id = {r.doc_id: r for r in stored_rows}
     for row, _, _, _ in staged:
         got = by_doc_id.get(row["doc_id"])

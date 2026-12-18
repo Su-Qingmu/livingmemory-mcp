@@ -1241,8 +1241,11 @@ class SQLiteDocumentStore:
             raise InvalidRequestError("built_count must be a non-negative integer")
         if total_count is not None and (isinstance(total_count, bool) or not isinstance(total_count, int) or total_count < 0):
             raise InvalidRequestError("total_count must be a non-negative integer")
-        if last_memory_id is not None and (isinstance(last_memory_id, bool) or not isinstance(last_memory_id, int) or last_memory_id <= 0):
-            raise InvalidRequestError("last_memory_id must be a positive integer or None")
+        if last_memory_id is not None and (isinstance(last_memory_id, bool) or not isinstance(last_memory_id, int) or last_memory_id < 0):
+            # Cursor semantics (ADR-017): 0 means "nothing processed yet" and is a
+            # valid checkpoint; the VectorIndex adapter filters the remaining
+            # source rows with `memory_id > last_memory_id`.
+            raise InvalidRequestError("last_memory_id must be a non-negative integer or None")
         if vector_updated_at is not None and not _is_number(vector_updated_at):
             raise InvalidRequestError("vector_updated_at must be a number or None")
         if error is not None and not isinstance(error, str):

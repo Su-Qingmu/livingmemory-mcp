@@ -59,11 +59,15 @@ def _find_adapter(module, port, *, keyword: str):
     instance is created, so unknown constructor signatures do not matter here.
     """
     members = _protocol_members(port)
+    package = module.__name__
     candidates = [
         obj
         for name, obj in vars(module).items()
         if inspect.isclass(obj)
-        and obj.__module__ == module.__name__
+        # The adapter may be re-exported from a submodule (e.g.
+        # livingmemory.storage.document_store -> livingmemory.storage), so accept
+        # classes defined inside the package as well as in the package itself.
+        and (obj.__module__ == package or obj.__module__.startswith(package + "."))
         and keyword.lower() in name.lower()
         and _class_defines(obj, members)
     ]
@@ -80,12 +84,45 @@ def _make_store(tmp_path: Path):
     return cls(str(tmp_path / "lm-storage.db"))
 
 
-def _make_vector(store, tmp_path: Path):
+def _make_vector(store, tmp_path: Path, provider=None):
     cls = _find_adapter(vector_mod, VectorIndex, keyword="index")
-    try:
-        return cls(store=store, path=str(tmp_path / "lm-vector"))
-    except TypeError:
-        return cls(str(tmp_path / "lm-vector"))
+    path = str(tmp_path / "lm-vector")
+    # Constructor shapes differ between adapters; try the documented ones and
+    # report the real failure instead of a bare TypeError.
+    attempts = []
+    if provider is not None:
+        attempts.append(lambda: cls(path, store, provider=provider))
+        attempts.append(lambda: cls(data_dir=path, store=store, provider=provider))
+        attempts.append(lambda: cls(store=store, path=path, provider=provider))
+    attempts.append(lambda: cls(path, store))
+    attempts.append(lambda: cls(data_dir=path, store=store))
+    attempts.append(lambda: cls(store=store, path=path))
+    attempts.append(lambda: cls(store=store, data_dir=path))
+    last_error: TypeError | None = None
+    for build in attempts:
+        try:
+            return build()
+        except TypeError as exc:
+            last_error = exc
+    raise AssertionError(f"cannot construct {cls.__name__}: {last_error}")
+
+
+def _embedder(dim: int = 8):
+    """Return a deterministic embedder exposed by the vector adapter, if any.
+
+    The frozen VectorIndex contract requires a configured provider to know the
+    embedding dimension (otherwise the adapter stays in BM25-only mode), so an
+    end-to-end vector test must inject one.
+    """
+    for name in ("HashingEmbedder", "HashingEmbeddings", "SimpleEmbedder"):
+        cls = getattr(vector_mod, name, None)
+        if cls is None:
+            continue
+        try:
+            return cls(dim=dim)
+        except TypeError:
+            return cls(dim)
+    return None
 
 
 @pytest.mark.asyncio
@@ -105,11 +142,16 @@ async def test_migrate_write_fts_faiss_end_to_end(tmp_path):
         hits = await store.search_fts("番茄")
         assert any(h.memory_id == mid for h in hits)
 
-        vector = _make_vector(store, tmp_path)
+        provider = _embedder(8)
+        vector = _make_vector(store, tmp_path, provider=provider)
         await vector.initialize()
         try:
-            async def embed(texts):
-                return [[float(sum(ord(c) for c in t) % 97) / 97.0] * 8 for t in texts]
+            if provider is not None:
+                async def embed(texts):
+                    return await provider.embed_texts(texts)
+            else:
+                async def embed(texts):
+                    return [[float(sum(ord(c) for c in t) % 97) / 97.0] * 8 for t in texts]
 
             rows = [(row.memory_id, row.text) for row in await store.list()]
             rebuild_report = await vector.rebuild(rows, embed=embed)

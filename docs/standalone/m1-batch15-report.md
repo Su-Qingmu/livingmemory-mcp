@@ -6,9 +6,9 @@
 
 ## 0. 一句话结论
 
-M1.5 批次交付并合入主分支：**13 张可移植运行时表全部搬入新库**（57 行、0 失败、0 跳过），两个 FTS 索引按基表重建（7/7、5/5），关系完整性 precheck == postcheck（10 条悬空逐条相等）；主分支复跑 **231 passed / 2 skipped / 3 deselected（零失败）**，上游插件回归 **1762 passed / 1 failed（仅 Node 资产用例）/ 2 deselected、coverage 86%（门禁 84 通过）——零退化**。
+M1.5 批次交付并合入主分支：**13 张可移植运行时表全部搬入新库**（57 行、0 失败、0 跳过），两个 FTS 索引按基表重建（7/7、5/5），关系完整性 precheck == postcheck（10 条悬空逐条相等）；主分支复跑 **232 passed / 2 skipped / 3 deselected（零失败）**，主架构师端到端脚本 **61/61 PASS**，上游插件回归 **1762 passed / 1 failed（仅 Node 资产用例）/ 2 deselected、coverage 86%（门禁 84 通过）——零退化**。
 
-集成过程中**新发现并修复 1 处产品缺陷**（迁移校验只读 active 状态，把含 superseded 行的老库误判为「目标缺失」并卡死工具自身的 `--validate` 门禁），并**补上 1 处覆盖缺口**（此前验收只驱动冻结端口方法，**没有驱动生产迁移路径**）。
+集成过程中**新发现并修复 2 处同源产品缺陷**——① 迁移校验只读 active 状态，把含 superseded 行的老库误判为「目标缺失」并卡死工具自身的 `--validate` 门禁；② resume 快照同样只读 active 状态，导致已迁移的 superseded 文档被重复导入、链路引用不重映射——并**补上 1 处覆盖缺口**（此前验收只驱动冻结端口方法，**没有驱动生产迁移路径**）。
 
 两个待裁决风险：**风险 A 撤销**（经代码核查不成立，无需字段映射）；**风险 B 裁定为「保留改写 + 显式登记」**，验收口径因此收窄一处，已在 ADR-023 A4 与 ports-contract §11 A4 追加式记录，**需负责人知悉**（见 §4.2 与 §10）。
 
@@ -40,6 +40,7 @@ M1.5 批次交付并合入主分支：**13 张可移植运行时表全部搬入�
 | 3f361b7 | W1-migrate-ext：全表搬运实现 + 两个端口方法 + 关系对账 | worker |
 | 75a8893 | 合并 W1-migrate-ext（冲突 1 处，按语义裁决，见下） | 主架构师 |
 | f09ad68 | 集成修复：校验状态过滤缺陷 + 改写登记 + 生产路径端到端用例 + ADR/契约 A4 | 主架构师 |
+| 0f6be4f | M1.5 端到端验证脚本（61/61 PASS）+ resume 快照状态过滤缺陷修复 | 主架构师 |
 
 **合并冲突裁决**：`tests_new/contract/fakes_store.py` 两侧都向 `FakeDocumentStore` 增加了 `import_legacy_rows` / `rebuild_fts_table`。取 W3-ext 版本（主分支侧），理由：其实现是 W1 版本的**严格超集**（唯一键冲突整批回滚、FTS 按基表重建并返回索引行数、`legacy_table`/`fts_index` 只读访问器），W1 的简化实现会让已合并的 5 个契约层用例失败；W1 在该文件的全部贡献已被覆盖，无内容丢失。裁决理由写入合并提交信息。
 
@@ -49,11 +50,11 @@ M1.5 批次交付并合入主分支：**13 张可移植运行时表全部搬入�
 
 | 命令 | 结果 |
 | --- | --- |
-| `pytest -c tests_new/pytest.ini tests_new` | **231 passed / 2 skipped / 3 deselected**（12.31s，零失败） |
+| `pytest -c tests_new/pytest.ini tests_new` | **232 passed / 2 skipped / 3 deselected**（12.03s，零失败） |
 | `pytest -m eval -c tests_new/pytest.ini tests_new` | 3 passed / 233 deselected（harness 级守门，非真实语义质量） |
 | `python -m livingmemory.ports.selftest` | OK（8 端口 / DTO frozen+slots / 错误分类一致 / 鉴权 helper 生效） |
 
-进度对照：M1.5 合并前 **196 passed / 7 skipped / 3 failed**（3 failed 为 W1 实现未落地的预期中间态）→ 合并实现后 **229 passed / 2 skipped** → 集成修复后 **231 passed / 2 skipped**。
+进度对照：M1.5 合并前 **196 passed / 7 skipped / 3 failed**（3 failed 为 W1 实现未落地的预期中间态）→ 合并实现后 **229 passed / 2 skipped** → 集成修复后 **231 passed / 2 skipped** → 补 resume 回归用例后 **232 passed / 2 skipped**。
 
 剩余 2 个 skip 均带明确触发条件（符合「skip 必须带触发条件」）：
 
@@ -75,7 +76,9 @@ M1.5 批次交付并合入主分支：**13 张可移植运行时表全部搬入�
 | 关系完整性 | precheck == postcheck（逐关系相等），合计 10 条悬空；另用 sqlite3 直连新库独立复算，与夹具 `EXPECTED_DANGLING` 完全相等 |
 | FTS 重建 | `memory_atoms_fts` 7/7、`livingmemory_graph_entries_fts` 5/5，`consistent=True` |
 | 源库只读 | 迁移前后源库文件**字节一致** |
-| `--resume` 幂等 | 同一目标库第二次运行：imported=0 / skipped=56 / failed=0，行数与 documents 13 行均不变，退出码 0 |
+| `--resume` 幂等 | 同一目标库第二次运行：documents 侧 migrated=0 / skipped=13（含 2 条 superseded，修复前会被重复导入），运行时表 imported=0 / skipped=57 / failed=0，行数不变，退出码 0 |
+
+**主架构师端到端脚本**：`scripts/verify_standalone_m15.py`（M1 批次的 `verify_standalone_m1.py` 同款结构与输出格式），实测 **total=61 passed=61 failed=0，exit 0**，六段分别覆盖：生产 CLI 迁移 + 源库字节一致 → 13 张表行数 → 逐格保真（差异集合恰等于登记的 `transformations`）→ 关系完整性（报告口径 + sqlite3 直连新库独立复算）→ 两个 FTS 索引行数 → `--resume` 幂等。
 
 ### 3.3 上游插件回归（CI 布局，与 M1 基线同命令）
 
@@ -87,6 +90,8 @@ M1.5 批次交付并合入主分支：**13 张可移植运行时表全部搬入�
 | `coverage report --fail-under=84` | **exit 0**（门禁通过，零退化） |
 
 上游 CI 布局的 `pytest.ini` 为 `testpaths = tests`，故本仓库新增的 `livingmemory/` 与 `tests_new/` 不被上游测试收集；`.coveragerc` 的 `omit`（已获批的唯一上游改动）保持与 M1 基线一致，coverage 口径可比。
+
+**同步说明**：本次回归前已把 CI 布局内的独立服务副本（`livingmemory/` / `tests_new/` / `docs/standalone/`）同步为当前主分支快照（原副本停留在 M1 批次：33 / 48 个文件 → 现 70 / 100）。同步前后复跑结果**逐项相同**，说明这些目录的存在与内容都不影响上游 job。
 
 ### 3.4 覆盖率
 
@@ -129,7 +134,17 @@ W3-ext 的真库对账用例**不读**迁移报告的 JSON 视图：它是**库�
 
 **旁证**：M1 报告 §1.3 第 4 条修过**同一类缺陷**的**测试侧**版本（parity 对账用 `store.list()` 默认只列 active），但**生产侧**同款缺陷被假实现掩盖，未被发现。本次修复后，生产侧与测试侧口径一致。
 
-### 5.2 关系清单补齐
+### 5.2 resume 快照的状态过滤缺陷（同源第二实例）
+
+**现象**：`--resume` 重跑时文档侧报 `migrated=2 / skipped=11`——夹具里恰好有 2 条 superseded 文档，它们被当成新行**重复导入**而非跳过，其 `superseded_by` 链路引用也因此没有被重映射。
+
+**根因**：`DocumentsImporter._preload_existing()`（resume 的已存在快照）同样用 `store.iterate(None)` 默认查询，只看到 active 行。该函数的 docstring 明确写着快照的存在就是为了「让续跑仍能重映射 supersede 链与 M1.5 运行时表的文档引用」——状态过滤恰好抵消了它自己的用途。
+
+**修复**：快照读取覆盖全部四种状态（`documents_importer.ALL_STATUSES`，与 `verify.py` 共用同一常量）。修复后 resume 重跑为 documents `migrated=0 / skipped=13`，链路与校验和均正确。
+
+**影响范围**：修复前 resume 的**最终状态**仍然正确（upsert 按 doc_id 幂等，不产生重复行、不损坏数据），缺陷在于计数语义错误与链路未重映射；但它会掩盖「续跑是否真的什么都没动」这一判断依据，故仍按缺陷修复并补回归用例。
+
+### 5.3 关系清单补齐
 
 `memory_profile_history.profile_id → memory_profiles.id` 此前只在夹具口径内，迁移报告口径缺失 → 已补入 `RELATION_SPECS`，报告的 precheck/postcheck 现在覆盖 ADR-023 冻结 7 条 + 该条 + 4 条文档引用关系，共 12 条。
 
@@ -146,7 +161,7 @@ W3-ext 的真库对账用例**不读**迁移报告的 JSON 视图：它是**库�
 1. **Recall@5 宏平均 ≥95% 的真实对拍仍未执行**：缺 legacy 召回驱动与 `livingmemory.core`，属 W2 范围；`-m eval` 的 3 passed 是 harness/栈级守门，**不是真实语义质量**。
 2. **3.12 侧完全未实跑**：本机只有 3.14.2；CI 的 3.14 矩阵腿依赖可安装性亦未实测。
 3. **Node 24 资产构建本机未验证**：上游唯一失败项仍是 `test_dashboard_build_outputs_are_current`（与 M1 基线同一项，未退化也未修复）。
-4. **`--resume` 的冲突跳过分支未在真实冲突样本上验证**：端到端幂等已实测（第二次 imported=0/skipped=56），但合成夹具不含唯一键冲突样本，该分支目前只有 W1 单测覆盖。
+4. **`--resume` 的唯一键冲突跳过分支未在真实冲突样本上验证**：端到端幂等已实测（documents migrated=0/skipped=13，运行时表 imported=0/skipped=57），但合成夹具不含唯一键冲突样本，该分支目前只有 W1 单测覆盖。
 5. **真实上游老库（非合成夹具）未实测迁移**：W1 与本批次的全部迁移证据均来自合成夹具。
 6. **`livingmemory/kernel/` 缺 `__init__.py`**：namespace package 可用，打包前需补。
 7. **独立覆盖率门槛 80 与上游 84 未统一**：待负责人决定（§10）。
@@ -166,6 +181,6 @@ W3-ext 的真库对账用例**不读**迁移报告的 JSON 视图：它是**库�
 | --- | --- | --- |
 | W1-migrate-ext（全表搬运实现） | `custom_provider:nvidia/minimaxai/minimax-m3.1-flash` | 提交 3f361b7；worktree 自测 214 passed / 2 skipped / 3 deselected（主分支复跑后并入） |
 | W3-ext（夹具 + 契约层） | `custom_provider:nvidia/minimaxai/minimax-m3.1-flash` | 提交 2d7dafc、2bfd484 |
-| M1.5 端到端验证脚本 | `custom_provider:nvidia/z-ai/glm-5.3-flash` | 见 §3.2 下方脚本一节 |
+| M1.5 端到端验证脚本 | `custom_provider:nvidia/z-ai/glm-5.3-flash` | **未产出**：该子代理运行约 15 分钟无任何输出、无文件落盘（上游模型疑似挂起），已由主架构师停掉并自行编写 `scripts/verify_standalone_m15.py`（61/61 PASS） |
 
 主架构师（MCode）承担：合并与冲突裁决、校验缺陷修复、改写登记、生产路径端到端用例、ADR/契约追加、本报告。

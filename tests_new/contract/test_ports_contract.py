@@ -177,6 +177,8 @@ def test_port_method_signatures_match_the_freeze():
             "get_vector_generation": (("generation",), {"generation": None}, {"tx": None}, "IndexMetadata | None"),
             "list_vector_generations": ((), {}, {"states": None}, "list[IndexMetadata]"),
             "delete_vector_generation": (("generation",), {}, {"tx": None}, "bool"),
+            "import_legacy_rows": (("table", "columns", "rows"), {}, {"tx": None}, "int"),
+            "rebuild_fts_table": (("fts_table",), {}, {"batch_size": 2000, "tx": None}, "int"),
         },
         VectorIndex: {
             "initialize": ((), {}, {}, "None"),
@@ -369,3 +371,92 @@ async def test_vector_generation_metadata_amendment_a1():
             await stack.store.delete_vector_generation(g)  # active row is refused
         await stack.store.update_vector_generation(g, state="retired")
         assert await stack.store.delete_vector_generation(g) is True
+
+
+# ---------------------------------------------------------------------------
+# M1.5 batch: migration-only DocumentStore methods (ADR-023, ports-contract
+# §11 as clarified by A3)
+# ---------------------------------------------------------------------------
+async def test_store_import_legacy_rows_whitelist_columns_and_row_width():
+    async with FakeStack() as stack:
+        store = stack.store
+        # a frozen core object is NOT a portable legacy table
+        with pytest.raises(InvalidRequestError):
+            await store.import_legacy_rows("documents", ("doc_id",), [("x",)])
+        # unknown column (validated against the target table DDL)
+        with pytest.raises(InvalidRequestError):
+            await store.import_legacy_rows("graph_nodes", ("no_such_column",), [(1,)])
+        # row width must equal the column count
+        with pytest.raises(InvalidRequestError):
+            await store.import_legacy_rows("graph_nodes", ("id", "node_key"), [(1,)])
+        # happy path: plain INSERT, returns the inserted row count
+        assert await store.import_legacy_rows(
+            "graph_nodes", ("id", "node_key"), [(1, "k1"), (2, "k2")]
+        ) == 2
+        assert [row["node_key"] for row in store.legacy_table("graph_nodes")] == ["k1", "k2"]
+
+
+async def test_store_import_legacy_rows_unique_conflict_rolls_back_whole_batch():
+    async with FakeStack() as stack:
+        store = stack.store
+        await store.import_legacy_rows("graph_nodes", ("id", "node_key"), [(1, "k1")])
+        with pytest.raises(ConflictError):
+            await store.import_legacy_rows(
+                "graph_nodes", ("id", "node_key"), [(2, "k2"), (3, "k1")]
+            )
+        # the whole batch was rolled back: row 2 never landed
+        assert [row["id"] for row in store.legacy_table("graph_nodes")] == [1]
+
+
+async def test_store_import_legacy_rows_accepts_dangling_references():
+    """A3 #3: the migration import path must accept dangling references."""
+    async with FakeStack() as stack:
+        store = stack.store
+        assert await store.import_legacy_rows(
+            "memory_atoms",
+            ("id", "parent_memory_id", "content"),
+            [(1, 9001, "orphan atom"), (2, 9002, "another orphan atom")],
+        ) == 2
+        rows = store.legacy_table("memory_atoms")
+        assert [row["parent_memory_id"] for row in rows] == [9001, 9002]
+
+
+async def test_store_rebuild_fts_table_row_count_and_idempotency():
+    """A3 #1: every base-table row is indexable; re-running must not grow it."""
+    async with FakeStack() as stack:
+        store = stack.store
+        await store.import_legacy_rows(
+            "memory_atoms",
+            ("id", "parent_memory_id", "content", "status"),
+            [
+                (1, 1, "alpha", "active"),
+                (2, 2, "beta", "deleted"),
+                (3, 3, "gamma", "active"),
+            ],
+        )
+        # a frozen core FTS index is not a portable FTS table
+        with pytest.raises(InvalidRequestError):
+            await store.rebuild_fts_table("livingmemory_memories_fts")
+        # no status / expires_at filter: every base row is indexed
+        assert await store.rebuild_fts_table("memory_atoms_fts") == 3
+        # repeatable: same total, no growth
+        assert await store.rebuild_fts_table("memory_atoms_fts") == 3
+        assert len(store.fts_index("memory_atoms_fts")) == 3
+        assert [row_id for row_id, _content in store.fts_index("memory_atoms_fts")] == [1, 2, 3]
+
+
+async def test_store_rebuild_fts_table_rebuilds_from_its_own_base_table():
+    async with FakeStack() as stack:
+        store = stack.store
+        await store.import_legacy_rows(
+            "graph_entries",
+            ("id", "entry_key", "content", "edge_id"),
+            [
+                (1, "e1", "苏清沐 在 项目 LM-MCP 上工作", 1),
+                (2, "e2", "悬空边引用条目：被引用的边不存在", 777),
+            ],
+        )
+        # a dangling edge_id is imported (A3 #3) and does not block the rebuild
+        assert await store.rebuild_fts_table("livingmemory_graph_entries_fts") == 2
+        assert await store.rebuild_fts_table("livingmemory_graph_entries_fts") == 2
+        assert len(store.fts_index("livingmemory_graph_entries_fts")) == 2

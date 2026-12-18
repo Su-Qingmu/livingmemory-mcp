@@ -1,0 +1,61 @@
+# tests_new —— 独立服务（standalone）测试层
+
+> W3（独立测试与回归）交付。基线 commit 06ceaaf，分支 m1/w3-testing。
+> 解释器：`.venvs/lm-standalone`（Python 3.14.2，pytest 9.1.1 / pytest-asyncio 1.4.0）。
+
+## 目录
+
+| 目录 | 内容 | 当前状态 |
+| --- | --- | --- |
+| `contract/` | 八个冻结 Port 的契约测试 + 全套假实现（fakes_store / fakes_vector / fakes_ports） | **56 项全绿**。含签名冻结快照、假实现可替换性（ADR-022）、BM25-only 降级、rebuild 无 provider 必须报 CapabilityUnavailableError 且不产生新代际 |
+| `integration/` | 真实 storage/vector 适配器端到端（迁移 → 写入 → FTS → FAISS → BM25-only） | **skip 占位**：`pytest.importorskip("livingmemory.storage"/"livingmemory.vector")`，W1-core 落地模块后自动生效 |
+| `parity/` | ADR-015 迁移对账 + 召回对拍：指标库（Recall@5 宏平均 ≥95%、四路 BM25/Vector/Graph/Hybrid、top-5 重叠、RRF k=60）、≥200 query 确定性夹具生成器、迁移对账框架（含损坏 metadata、双时态不可推断、superseded 链解析、checksum） | 指标数学/夹具/对账框架**已跑通**；`test_recall_parity.py` **skip**，触发条件 = legacy 驱动（`LM_PARITY_LEGACY_DRIVER`）+ 新检索栈（`livingmemory.core`）双到位 |
+| `regression/` | Legacy Regression 驱动：只在 AstrBot CI 布局里**只调用、只比对**，不改上游任何文件 | `test_legacy_collect_only_matches_m01_baseline` 布局存在即跑（快，~6s）；全量回归 **opt-in**（`LM_RUN_LEGACY_REGRESSION=1`，约 4 分钟） |
+| `eval/` | 离线召回质量门禁（复用上游 tests/eval 思路：合成语料 + 确定性 embedding + baseline.json + tolerance） | `-m eval` 时跑，**3 passed**。注意：这是 harness/栈级守门，不是真实语义质量；引擎间对拍归 parity（ADR-015） |
+| `fixtures/` | 合成老库夹具（老 schema documents + memory_sources，含 superseded、双时态、无法解析的异常 metadata、NULL metadata、重复文本），staging JSONL 导出 + sha256 | 可运行；schema 形状按 database-migration.md §3 的 staging 形状建模，W-migration 落地时可替换 |
+
+## 如何运行
+
+```powershell
+# 解释器与工作目录
+$py = "D:\SQM\desktop\gowork\LM-MCP\.venvs\lm-standalone\Scripts\python.exe"
+Set-Location <worktree 根>   # 必须显式切目录
+
+# 主套件（eval 默认排除，与上游 pytest.ini 口径一致）
+& $py -m pytest -q -c tests_new/pytest.ini tests_new
+
+# 离线召回质量门禁
+& $py -m pytest -q -m eval -c tests_new/pytest.ini tests_new
+
+# 端口结构自检（CI 同款）
+& $py -m livingmemory.ports.selftest
+
+# 对 livingmemory/** 单独统计覆盖率（必须用专属 rc：根 .coveragerc 的 omit
+# 会把 livingmemory/* 排除掉，直接复用会得到 "No data was collected"）
+& $py -m coverage run --rcfile=tests_new/coveragerc-standalone.ini -m pytest -q -c tests_new/pytest.ini tests_new
+& $py -m coverage report --rcfile=tests_new/coveragerc-standalone.ini
+```
+
+## 与上游 pytest.ini 的关系
+
+* 上游根 `pytest.ini`（`testpaths = tests`、`asyncio_mode = strict`、`-m "not eval"`）**保持原样**，负责上游插件套件；本目录的 `tests_new/pytest.ini` 只管独立服务测试树，二者互不收集对方。
+* 上游 `.coveragerc` 已显式 `omit` `livingmemory/*` 与 `tests_new/*`（插件覆盖率门禁不含独立服务），因此两套覆盖率互不污染。
+* 覆盖率门槛：独立服务先按 **80** 执行；最终是否与上游统一为 84，由主架构师确认（本行即为存证）。
+* markers 口径一致：`eval` 默认排除、`-m eval` 显式开启；`contract` / `integration` / `regression` 为本目录新增。
+
+## skip 的铁律
+
+所有 skip 都是 `importorskip` / 显式 `pytest.skip(reason=...)`，reason 必须写明**触发条件**（哪个模块/环境变量到位后自动生效）。没有「跳过算通过」：
+
+| skip 项 | 触发条件 |
+| --- | --- |
+| integration 两个 e2e | `livingmemory.storage` 与 `livingmemory.vector`（W1-core） |
+| parity 对拍驱动 | legacy 驱动 `LM_PARITY_LEGACY_DRIVER` + `livingmemory.core` |
+| parity 对账（真库） | `livingmemory.storage` |
+| regression 全量 | `LM_RUN_LEGACY_REGRESSION=1` + AstrBot 布局 + lm-astrbot venv |
+
+## Legacy Regression 基线（M0.1 冻结，testing-baseline.md §10）
+
+* 收集面：`pytest --collect-only -q` = **1763 collected + 2 deselected**；
+* 全量：`coverage run -m pytest -q` = **1 failed（仅 Node 资产用例）/ 1762 passed / 2 deselected**；
+* 注意：在 `livingmemory-mcp` 仓库根目录（worktree）裸跑会有 6 个 collection error —— 那是缺 AstrBot 真包的**布局差异**，不是退化；完整基线只认 AstrBot CI 布局。

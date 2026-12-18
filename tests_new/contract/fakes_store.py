@@ -11,6 +11,10 @@ from livingmemory.ports import (
     MemoryDoc,
     NotFoundError,
 )
+from livingmemory.ports.document_store import (
+    PORTABLE_FTS_TABLES,
+    PORTABLE_LEGACY_TABLES,
+)
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -22,6 +26,86 @@ def _now() -> float:
 def _require_open(store: "FakeDocumentStore") -> None:
     if not store._open:
         raise ClosedError("DocumentStore is not initialized")
+
+
+# ---------------------------------------------------------------------------
+# Ported runtime tables (M1.5 batch; ADR-023 / ports-contract §11 + A3)
+# ---------------------------------------------------------------------------
+# The contract layer owns its own schema for the ported tables: the fake must
+# be able to validate "the column exists in the target table DDL" and "a
+# unique-key conflict aborts the whole batch" without borrowing the storage
+# implementation (the fakes exist so the SAME assertions can later run
+# against the real adapter).
+_PORTABLE_TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
+    "memory_atoms": (
+        "id", "parent_memory_id", "atom_type", "content", "entities",
+        "importance", "confidence", "created_at", "last_accessed_at",
+        "last_reinforced_at", "event_time", "ttl_days", "expires_at", "status",
+        "reinforcement_count", "decay_type", "session_id", "persona_id", "metadata",
+    ),
+    "atom_store_fts_state": ("key", "value"),
+    "graph_nodes": (
+        "id", "node_key", "node_type", "node_value", "canonical_value",
+        "metadata", "created_at", "updated_at",
+    ),
+    "graph_edges": (
+        "id", "edge_key", "source_node_id", "target_node_id", "relation_type",
+        "source_memory_id", "weight", "confidence", "status", "metadata",
+        "created_at", "updated_at",
+    ),
+    "graph_entries": (
+        "id", "entry_key", "source_memory_id", "session_id", "persona_id",
+        "entry_type", "relation_type", "content", "metadata", "edge_id",
+        "vector_doc_id", "created_at", "updated_at",
+    ),
+    "graph_entry_nodes": ("entry_id", "node_id"),
+    "memory_sources": ("memory_id", "source_json", "created_at", "updated_at"),
+    "memory_profiles": (
+        "id", "scope", "persona_id", "profile_json", "pending_json", "version",
+        "created_at", "updated_at",
+    ),
+    "memory_profile_history": (
+        "id", "profile_id", "version", "profile_json", "changed_fields",
+        "evidence_memory_ids", "source", "created_at",
+    ),
+    "sessions": (
+        "id", "session_id", "platform", "created_at", "last_active_at",
+        "message_count", "participants", "metadata",
+    ),
+    "messages": (
+        "id", "session_id", "role", "content", "sender_id", "sender_name",
+        "group_id", "platform", "timestamp", "metadata",
+    ),
+    "external_api_keys": (
+        "id", "name", "key_prefix", "key_hash", "scopes", "allowed_personas",
+        "allowed_scopes", "rate_limit_per_min", "write_limit_per_min",
+        "created_at", "last_used_at", "revoked_at",
+    ),
+    "external_api_idempotency": ("idempotency_key", "memory_id", "created_at"),
+}
+
+#: Unique constraints per portable table (single column or composite).
+_PORTABLE_TABLE_UNIQUE_KEYS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "memory_atoms": (("id",),),
+    "atom_store_fts_state": (("key",),),
+    "graph_nodes": (("id",), ("node_key",)),
+    "graph_edges": (("id",), ("edge_key",)),
+    "graph_entries": (("id",), ("entry_key",)),
+    "graph_entry_nodes": (("entry_id", "node_id"),),
+    "memory_sources": (("memory_id",),),
+    "memory_profiles": (("id",), ("scope", "persona_id")),
+    "memory_profile_history": (("id",),),
+    "sessions": (("id",), ("session_id",)),
+    "messages": (("id",),),
+    "external_api_keys": (("id",), ("name",), ("key_hash",)),
+    "external_api_idempotency": (("idempotency_key",),),
+}
+
+#: fts table -> (base table, id column, content column) for the rebuild.
+_PORTABLE_FTS_BASE: dict[str, tuple[str, str, str]] = {
+    "memory_atoms_fts": ("memory_atoms", "id", "content"),
+    "livingmemory_graph_entries_fts": ("graph_entries", "id", "content"),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -42,6 +126,9 @@ class FakeDocumentStore:
         self._tx_depth = 0
         self._generations: dict[int, IndexMetadata] = {}
         self._next_generation = 1
+        # M1.5 batch: ported runtime tables + their rebuilt FTS indexes
+        self._legacy_rows: dict[str, list[dict]] = {}
+        self._fts_rows: dict[str, list[tuple[int, str]]] = {}
 
     # -- lifecycle ---------------------------------------------------------
     async def initialize(self) -> None:
@@ -261,6 +348,112 @@ class FakeDocumentStore:
             raise ConflictError("cannot delete the active generation")
         del self._generations[generation]
         return True
+
+    # -- legacy bulk import (M1.5 batch; ADR-023 / ports-contract §11 + A3) --
+    @staticmethod
+    def _key_fingerprints(table: str, row: dict) -> set:
+        """Unique-constraint fingerprints of one row.
+
+        A constraint whose columns contain NULL never conflicts (SQLite UNIQUE
+        treats NULLs as distinct), so such rows are skipped.
+        """
+        out = set()
+        for cols in _PORTABLE_TABLE_UNIQUE_KEYS[table]:
+            values = [row.get(c) for c in cols]
+            if any(v is None for v in values):
+                continue
+            out.add(tuple(values))
+        return out
+
+    async def import_legacy_rows(self, table, columns, rows, *, tx=None) -> int:
+        """Bulk-insert rows into one ported runtime table.
+
+        Contract (ports-contract §11, clarified by A3):
+        * the table must be one of PORTABLE_LEGACY_TABLES;
+        * every column must exist in the target table DDL;
+        * every row must have exactly the column count;
+        * plain INSERT (no upsert): a unique-key conflict raises ConflictError
+          and the WHOLE batch is rolled back;
+        * foreign keys are NOT resolved - dangling references are imported and
+          counted by the migration tool (A3 #3).
+        """
+        _require_open(self)
+        if table not in PORTABLE_LEGACY_TABLES:
+            raise InvalidRequestError(
+                "table %r is not a portable legacy table" % (table,)
+            )
+        known = _PORTABLE_TABLE_COLUMNS[table]
+        cols = tuple(columns)
+        unknown = [c for c in cols if c not in known]
+        if unknown:
+            raise InvalidRequestError(
+                "unknown columns for table %r: %s" % (table, sorted(unknown))
+            )
+        width = len(cols)
+        prepared = []
+        for row in rows:
+            values = tuple(row)
+            if len(values) != width:
+                raise InvalidRequestError(
+                    "row width %d does not match the column count %d"
+                    % (len(values), width)
+                )
+            prepared.append(dict(zip(cols, values)))
+        existing = list(self._legacy_rows.get(table, ()))
+        seen = set()
+        for item in existing:
+            seen |= self._key_fingerprints(table, item)
+        staged = list(existing)
+        for item in prepared:
+            fingerprints = self._key_fingerprints(table, item)
+            if fingerprints & seen:
+                # ConflictError aborts the batch: nothing is written.
+                raise ConflictError(
+                    "unique key conflict while importing into table %r" % (table,)
+                )
+            seen |= fingerprints
+            staged.append(item)
+        self._legacy_rows[table] = staged
+        return len(prepared)
+
+    async def rebuild_fts_table(self, fts_table, *, batch_size: int = 2000, tx=None) -> int:
+        """Rebuild one ported FTS index from its base table.
+
+        Contract (ports-contract §11, clarified by A3 #1): every base-table row
+        is indexable (no status / expires_at filter), the return value is the
+        CURRENT total index rows, and re-running must not grow the index.
+
+        The fake stores the raw content: the kernel preprocessing (jieba +
+        CJK bigrams) belongs to the storage layer, the contract only freezes
+        the row-count semantics.
+        """
+        _require_open(self)
+        if fts_table not in PORTABLE_FTS_TABLES:
+            raise InvalidRequestError(
+                "FTS table %r is not a portable FTS table" % (fts_table,)
+            )
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
+            raise InvalidRequestError("batch_size must be a positive integer")
+        base_table, id_column, content_column = _PORTABLE_FTS_BASE[fts_table]
+        index = []
+        for item in self._legacy_rows.get(base_table, ()):
+            row_id = item.get(id_column)
+            content = item.get(content_column)
+            if row_id is None or content is None:
+                continue
+            index.append((int(row_id), str(content)))
+        self._fts_rows[fts_table] = index
+        return len(index)
+
+    # -- test helpers (not part of the port) --------------------------------
+    def legacy_table(self, table: str) -> list:
+        """Rows imported into one portable table."""
+        return list(self._legacy_rows.get(table, ()))
+
+    def fts_index(self, fts_table: str) -> list:
+        """Current content of one rebuilt portable FTS index."""
+        return list(self._fts_rows.get(fts_table, ()))
+
 
 class _FakeTxHandle:
     def __init__(self, store) -> None:

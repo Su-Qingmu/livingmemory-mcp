@@ -51,6 +51,7 @@ __all__ = [
     "RuntimeTableResult",
     "RuntimeImportResult",
     "RuntimeTableImporter",
+    "Transformation",
     "supports_runtime_migration",
 ]
 
@@ -110,6 +111,40 @@ def supports_runtime_migration(store: Any) -> bool:
         and callable(getattr(store, "import_legacy_rows", None))
         and callable(getattr(store, "rebuild_fts_table", None))
     )
+
+
+@dataclass(slots=True)
+class Transformation:
+    """One deliberate content change applied during the import.
+
+    The migration is not a blind copy: a legacy document id is remapped into
+    the new document id space, and the atom FTS format marker is rewritten
+    because the standalone store always rebuilds that index with the kernel
+    tokenization.  Every such change is registered here so the reconciliation
+    can state exactly WHICH cells differ from the source instead of leaving a
+    checksum mismatch to be interpreted.
+    """
+
+    table: str
+    kind: str
+    column: str
+    rows: int = 0
+    samples: list[Any] = field(default_factory=list)
+    before: Any = None
+    after: Any = None
+    reason: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "table": self.table,
+            "kind": self.kind,
+            "column": self.column,
+            "rows": self.rows,
+            "samples": list(self.samples),
+            "before": self.before,
+            "after": self.after,
+            "reason": self.reason,
+        }
 
 
 @dataclass(slots=True)
@@ -180,6 +215,9 @@ class RuntimeImportResult:
     fts: dict[str, Any] = field(default_factory=dict)
     excluded: dict[str, str] = field(default_factory=dict)
     duration_ms: float = 0.0
+    #: every deliberate content change, so "target != source" is always
+    #: explained by a registered transformation (never by a silent edit)
+    transformations: list[Transformation] = field(default_factory=list)
 
     @property
     def failed(self) -> int:
@@ -236,6 +274,9 @@ class RuntimeImportResult:
             "source_rows": self.source_rows,
             "dangling_references": self.dangling_total,
             "excluded": dict(self.excluded),
+            "transformations": [
+                item.as_dict() for item in self.transformations
+            ],
             "duration_ms": self.duration_ms,
         }
 
@@ -272,6 +313,8 @@ class RuntimeTableImporter:
         #: table -> column -> [(child_id, legacy value)] of the document
         #: references that could not be remapped into the new id space
         self._unresolved: dict[str, dict[str, list[tuple[Any, Any]]]] = {}
+        #: every deliberate content change applied by this run
+        self._transformations: list[Transformation] = []
 
     # -- source helpers ------------------------------------------------------
 
@@ -326,16 +369,30 @@ class RuntimeTableImporter:
         columns: Sequence[str],
         row: Sequence[Any],
         document_id_map: dict[int, int],
-    ) -> tuple[tuple[Any, ...], bool, list[tuple[str, Any]]]:
+    ) -> tuple[
+        tuple[Any, ...],
+        bool,
+        list[tuple[str, Any]],
+        list[tuple[str, Any, Any]],
+        tuple[Any, Any] | None,
+    ]:
         """Remap legacy document ids and the atom FTS format marker.
 
         A document reference that cannot be resolved keeps its legacy
         value: the import never rejects a dangling reference (the row is
         migrated and the caller counts the dangling relation).
+
+        Returns (values, changed, unresolved, remapped, fts_marker):
+        * unresolved: (column, legacy id) of references with no new id;
+        * remapped: (column, legacy id, new id) of every rewritten reference;
+        * fts_marker: (before, after) of the rewritten FTS format marker,
+          or None when the row is not the marker.
         """
         values = list(row)
         changed = False
         unresolved: list[tuple[str, Any]] = []
+        remapped: list[tuple[str, Any, Any]] = []
+        fts_marker: tuple[Any, Any] | None = None
 
         for column in DOCUMENT_REFERENCE_COLUMNS.get(table, ()):
             if column not in columns:
@@ -355,15 +412,17 @@ class RuntimeTableImporter:
             if new_id != raw:
                 values[index] = new_id
                 changed = True
+                remapped.append((column, legacy_id, new_id))
 
         if table == _FTS_STATE_TABLE and "key" in columns and "value" in columns:
             key_index = columns.index("key")
             value_index = columns.index("value")
             if values[key_index] == _FTS_FORMAT_KEY:
+                fts_marker = (values[value_index], _FTS_FORMAT_TOKENIZED)
                 values[value_index] = _FTS_FORMAT_TOKENIZED
                 changed = True
 
-        return tuple(values), changed, unresolved
+        return tuple(values), changed, unresolved, remapped, fts_marker
 
     def _child_id(
         self, table: str, columns: Sequence[str], row: Sequence[Any]
@@ -648,6 +707,7 @@ class RuntimeTableImporter:
             },
         )
         result.fts = await self._rebuild_fts()
+        result.transformations = list(self._transformations)
         result.duration_ms = round((time.monotonic() - started) * 1000.0, 1)
         return result
 
@@ -670,13 +730,19 @@ class RuntimeTableImporter:
         remapped_rows: list[tuple[Any, ...]] = []
         remap_count = 0
         unresolved_by_column: dict[str, list[tuple[Any, Any]]] = {}
+        remap_by_column: dict[str, list[tuple[Any, Any]]] = {}
+        fts_marker_rewrite: tuple[Any, Any] | None = None
         for row in source_rows:
-            values, changed, unresolved = self._remap_row(
+            values, changed, unresolved, remapped, fts_marker = self._remap_row(
                 table, columns, row, document_id_map
             )
             remapped_rows.append(values)
             if changed:
                 remap_count += 1
+            for column, legacy_id, new_id in remapped:
+                remap_by_column.setdefault(column, []).append((legacy_id, new_id))
+            if fts_marker is not None:
+                fts_marker_rewrite = fts_marker
             if unresolved:
                 child_id = self._child_id(table, columns, row)
                 for column, value in unresolved:
@@ -684,6 +750,35 @@ class RuntimeTableImporter:
                         (child_id, value)
                     )
         self._unresolved[table] = unresolved_by_column
+        for column, pairs in remap_by_column.items():
+            self._transformations.append(Transformation(
+                table=table,
+                kind="document_id_remap",
+                column=column,
+                rows=len(pairs),
+                samples=[list(pair) for pair in pairs[:5]],
+                reason=(
+                    "legacy documents.id is remapped into the standalone "
+                    "document id space"
+                ),
+            ))
+        if fts_marker_rewrite is not None:
+            before, after = fts_marker_rewrite
+            self._transformations.append(Transformation(
+                table=table,
+                kind="value_rewrite",
+                column="value",
+                rows=1,
+                samples=[[_FTS_FORMAT_KEY, before, after]],
+                before=before,
+                after=after,
+                reason=(
+                    "the standalone store always rebuilds memory_atoms_fts with "
+                    "the kernel tokenization, so the index-format marker is set "
+                    "to %r instead of the legacy value %r"
+                    % (_FTS_FORMAT_TOKENIZED, before)
+                ),
+            ))
         outcome.remapped_rows = remap_count
         outcome.expected_sha256 = canonical_table_checksum(
             table, columns, remapped_rows

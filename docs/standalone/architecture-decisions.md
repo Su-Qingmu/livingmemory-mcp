@@ -128,3 +128,9 @@
 - **契约扩展（本批次新增）**：`DocumentStore` 增加两个**迁移专用**方法（ADR-023 §11 of ports-contract.md）：`import_legacy_rows(table, columns, rows, *, tx=None)` 与 `rebuild_fts_table(fts_table, *, batch_size=2000, tx=None)`；可批量导入的表集合由 `livingmemory.ports.document_store.PORTABLE_LEGACY_TABLES` / `PORTABLE_FTS_TABLES` 冻结。目的：迁移工具**不直接写业务表**，所有 SQL 仍收敛在 storage 层（守「存储实现唯一」门禁）。
 - **子代理模型**：自本决策起，子代理统一使用 `custom_provider:nvidia/minimaxai/minimax-m3.1-flash`（负责人指定；该模型在 NVIDIA 目录无 thinking effort 档位，派工时不带 effort 参数）。
 - **契约澄清 A3（2026-12-19，W3-ext 实测反馈）**：ports-contract.md §11 增补三条边界——`rebuild_fts_table` 索引行数=可索引行数（不按 status/expires_at 过滤）、重复执行表内行数不增长；`import_legacy_rows` 未知列/行宽不符 → InvalidRequestError、唯一键冲突 → ConflictError 整体回滚；**迁移导入路径不得触发外键强制**，悬空引用逐条计数写进报告而非拒绝。
+- **契约澄清 A4（2026-12-19，M1.5 集成实测后由主架构师补齐，追加式）**：在 ADR-023 决策 3 与契约 A3 之上追加五条（不覆盖上文）：
+  1. **验收口径（逐字相等的范围收窄）**：M1.5 的「目标 == 源」逐字相等对 **12 张数据表**成立；`atom_store_fts_state` 是**运行时状态表**，其中 `fts_format` 键由**目标库口径**决定（迁移时写 `tokenized`）。依据：上游该键记录 FTS 索引的构建口径（上游 `storage/atom_store.py` 的 `_fts_format()` / `_ensure_fts_format`），而新库恒以 kernel 分词重建 `memory_atoms_fts`；逐字保留上游标记会让状态与事实不符，并在首次打开时触发一次无谓的全量重建。**该键是本批次唯一允许的语义改写**，必须登记进报告 `transformations`（表/列/行数/前值/后值/原因），该表其余键值逐字相等。**此口径收窄需向负责人显著标出。**
+  2. **改写只允许发生在迁移工具层**：`import_legacy_rows` 是**纯搬运**语义（普通 INSERT，不改值）；文档 id 重映射与格式标记改写只发生在 `livingmemory/migrations/runtime_importer.py`，且必须逐条登记。**「目标 != 源」永远必须有对应的登记项**，不允许出现无法解释的校验和不一致。
+  3. **校验路径必须看到全部状态**：迁移对账读取目标端必须覆盖 `active / archived / superseded / deleted` 四种状态。默认查询 `DocumentQuery.statuses` 恒为 `("active",)`（**记忆读取语义不变**），迁移校验不得复用默认查询——否则含非 active 行的老库会被误判「目标缺失」并卡死 `--validate` 门禁。
+  4. **关系清单补齐**：`memory_profile_history.profile_id → memory_profiles.id` 纳入关系完整性对账（此前只在夹具口径内，报告口径缺失）。
+  5. **生产路径必须有验收用例**：验收用例除驱动冻结端口方法外，还须覆盖**生产迁移路径**（CLI → DocumentsImporter + RuntimeTableImporter → 对账），并逐格比对源/目标，证明差异集合恰等于登记的 `transformations`。

@@ -177,3 +177,12 @@ DocumentStore.initialize() → DocumentStore.migrate() → VectorIndex.initializ
 1. **`rebuild_fts_table` 的行数口径**：索引行数 = **可索引行数**（默认按基表全部行索引，**不**按 status / expires_at 过滤）；返回值 = **当前索引总行数**。重复执行时表内行数**不得增长**（幂等），返回值仍为当前索引总行数。
 2. **`import_legacy_rows` 的列校验边界**：列必须存在于目标表 DDL（以 `PRAGMA table_info` 为准），未知列 → `InvalidRequestError`；行宽必须等于列数，否则 `InvalidRequestError`；普通 INSERT 不做 upsert，唯一键冲突 → `ConflictError` 且整体回滚。
 3. **迁移导入路径不得触发外键强制**：冻结 schema 的 ATOM_SCHEMA_STATEMENTS 含 `PRAGMA foreign_keys = ON`，但**迁移导入路径必须允许写入悬空引用**（老库本就存在指向已删文档的原子与图谱边）。悬空引用由迁移工具**逐条计数并写进报告**，不得在导入阶段拒绝，也不得静默丢弃。业务写路径是否启用 FK 另议。
+
+### A4 澄清（2026-12-19，M1.5 集成实测后由主架构师补齐，追加式）
+
+与 §11、A3 并行生效，不覆盖上文。
+
+1. **`import_legacy_rows` 是纯搬运**：该方法不修改任何值（普通 INSERT）。文档 id 重映射与 FTS 格式标记改写都发生在**迁移工具层**（`livingmemory/migrations/runtime_importer.py`），且必须逐条登记进迁移报告的 `transformations`（字段：`table` / `kind` / `column` / `rows` / `samples` / `before` / `after` / `reason`）。
+2. **状态表的格式标记由目标库决定**：`atom_store_fts_state.fts_format` 记录 FTS 索引的构建口径，迁移后写为 `tokenized`（新库恒用 kernel 分词重建 `memory_atoms_fts`）。该键是本批次唯一允许的语义改写；该表其余键值必须逐字相等。验收口径据此收窄为「12 张数据表逐字相等 + 1 张状态表除 `fts_format` 一键外逐字相等」。
+3. **对账读取范围**：迁移对账读取目标端时必须覆盖全部四种文档状态（active / archived / superseded / deleted），**不得复用默认只返回 active 的查询**（默认查询 `DocumentQuery.statuses` 的记忆读取语义不变）。
+4. **关系完整性对账清单**（冻结）：atoms.parent_memory_id→documents.id、graph_edges.source_node_id/target_node_id→graph_nodes.id、graph_entries.edge_id→graph_edges.id、graph_entry_nodes.entry_id→graph_entries.id、graph_entry_nodes.node_id→graph_nodes.id、messages.session_id→sessions.session_id、memory_profile_history.profile_id→memory_profiles.id、memory_sources.memory_id→documents.id、graph_edges.source_memory_id→documents.id、graph_entries.source_memory_id→documents.id、graph_entries.vector_doc_id→documents.id、external_api_idempotency.memory_id→documents.id。

@@ -19,8 +19,18 @@ import random
 from dataclasses import dataclass, field
 from typing import Any, Iterable
 
+from livingmemory.ports.types import DocumentQuery
+
 from .documents_importer import convert_row
 from .legacy_reader import LegacyDocumentRow, LegacyDatabaseReader
+
+#: The reconciliation compares the WHOLE migrated row set.  A legacy
+#: database legitimately contains archived / superseded / deleted documents
+#: (they were migrated as well), while the default read query returns only
+#: the active rows.  Reading only those would report the migrated non-active
+#: rows as "missing in target" and fail the --validate gate on a migration
+#: that was in fact complete.
+ALL_STATUSES: tuple[str, ...] = ("active", "archived", "superseded", "deleted")
 
 
 def aggregate_checksum(pairs: Iterable[tuple[str, str]]) -> str:
@@ -97,8 +107,9 @@ def _expected_docs(rows: Iterable[LegacyDocumentRow]) -> tuple[dict[str, Any], d
 
 
 async def _target_docs(store: Any) -> list[Any]:
+    """Every migrated document, whatever its status (see ALL_STATUSES)."""
     out: list[Any] = []
-    async for doc in store.iterate(None):
+    async for doc in store.iterate(DocumentQuery(statuses=ALL_STATUSES)):
         out.append(doc)
     return out
 
@@ -208,6 +219,8 @@ RELATION_SPECS: tuple[RelationSpec, ...] = (
                  "graph_entry_nodes", "node_id", "graph_nodes", "id"),
     RelationSpec("messages.session_id -> sessions.session_id",
                  "messages", "session_id", "sessions", "session_id"),
+    RelationSpec("memory_profile_history.profile_id -> memory_profiles.id",
+                 "memory_profile_history", "profile_id", "memory_profiles", "id"),
     RelationSpec("memory_sources.memory_id -> documents.id",
                  "memory_sources", "memory_id", "documents", "id"),
     RelationSpec("graph_edges.source_memory_id -> documents.id",

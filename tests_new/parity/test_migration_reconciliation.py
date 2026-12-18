@@ -21,8 +21,38 @@ from dataclasses import dataclass
 
 import pytest
 
+from contextlib import closing
+
 from livingmemory.ports import DocumentQuery, MemoryDoc
-from tests_new.fixtures.legacy_db import DEFAULT_DATASET, export_staging_jsonl, load_staging_jsonl
+from livingmemory.ports.errors import InvalidRequestError
+from tests_new.fixtures.legacy_db import (
+    DEFAULT_DATASET,
+    EXPECTED_DANGLING,
+    EXPECTED_TABLE_ROW_COUNTS,
+    EXPECTED_TOTAL_RUNTIME_ROWS,
+    EXTRA_RELATION_KEYS,
+    FROZEN_RELATION_KEYS,
+    LEGACY_FTS_TABLE_ORDER,
+    LEGACY_RUNTIME_DATASET,
+    LEGACY_RUNTIME_TABLE_ORDER,
+    build_legacy_db,
+    build_legacy_full_db,
+    export_staging_jsonl,
+    load_staging_jsonl,
+)
+from tests_new.parity.migration_reconcile import (
+    MIGRATION_CAPABILITY_REASON,
+    assert_has_columns,
+    dangling_counts,
+    find_store_class,
+    fts_row_count,
+    import_runtime_tables,
+    missing_migration_capabilities,
+    open_readonly,
+    table_content_sha256,
+    table_exists,
+    table_row_count,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -259,5 +289,197 @@ async def test_reconciliation_against_real_storage_adapter(tmp_path):
         assert report.is_clean(), report
         assert report.unparseable_metadata == ("doc-008",)
         assert report.superseded_rows == 2
+    finally:
+        await store.close()
+
+# ---------------------------------------------------------------------------
+# M1.5 batch (ADR-023): full-table migration reconciliation
+# ---------------------------------------------------------------------------
+# Fixture level cases run today (they only need the synthetic legacy DB).
+# The real-adapter cases activate automatically once W1-migrate-ext implements
+# DocumentStore.import_legacy_rows / rebuild_fts_table (ports-contract §11);
+# until then they SKIP with the explicit trigger condition - never pass.
+
+
+@pytest.fixture()
+def legacy_full_db(tmp_path):
+    """Synthetic legacy plugin DB: documents + every portable runtime table."""
+    path = tmp_path / "legacy-full.db"
+    build_legacy_full_db(path)
+    return path
+
+
+def _real_store_class():
+    return find_store_class(storage_mod)
+
+
+def _require_migration_capability(target):
+    """Skip (with the trigger condition) until the ADR-023 methods exist."""
+    missing = missing_migration_capabilities(target)
+    if missing:
+        pytest.skip(
+            MIGRATION_CAPABILITY_REASON + " (missing: %s)" % ", ".join(missing)
+        )
+
+
+async def _prepare_full_migration(store, legacy_full_db, tmp_path):
+    """documents (M1 flow) first, then every runtime table (ADR-023 order)."""
+    report = await _reconcile_default_dataset(store, tmp_path)
+    assert report.is_clean(), report
+    imported = await import_runtime_tables(store, legacy_full_db)
+    return report, imported
+
+
+# -- fixture level (runs today) --------------------------------------------
+def test_runtime_fixture_covers_every_portable_legacy_table():
+    from livingmemory.ports.document_store import PORTABLE_LEGACY_TABLES
+
+    assert {table.name for table in LEGACY_RUNTIME_DATASET.tables} == set(
+        PORTABLE_LEGACY_TABLES
+    )
+    assert set(LEGACY_RUNTIME_TABLE_ORDER) == set(PORTABLE_LEGACY_TABLES)
+
+
+def test_runtime_fixture_row_counts_match_constants(legacy_full_db):
+    with closing(open_readonly(legacy_full_db)) as conn:
+        counts = {name: table_row_count(conn, name) for name in LEGACY_RUNTIME_TABLE_ORDER}
+    assert counts == EXPECTED_TABLE_ROW_COUNTS
+    assert sum(counts.values()) == EXPECTED_TOTAL_RUNTIME_ROWS
+
+
+def test_runtime_fixture_dangling_counts_match_constants(legacy_full_db):
+    with closing(open_readonly(legacy_full_db)) as conn:
+        counts = dangling_counts(conn)
+    assert counts == EXPECTED_DANGLING
+    frozen = {key: counts[key] for key in FROZEN_RELATION_KEYS}
+    assert frozen == {key: EXPECTED_DANGLING[key] for key in FROZEN_RELATION_KEYS}
+    extras = {key: counts[key] for key in EXTRA_RELATION_KEYS}
+    assert extras == {key: EXPECTED_DANGLING[key] for key in EXTRA_RELATION_KEYS}
+
+
+def test_legacy_full_db_carries_documents_and_empty_fts(legacy_full_db):
+    with closing(open_readonly(legacy_full_db)) as conn:
+        assert table_row_count(conn, "documents") == len(DEFAULT_DATASET.rows) == 13
+        for name in LEGACY_RUNTIME_TABLE_ORDER:
+            assert table_exists(conn, name), name
+        for name in LEGACY_FTS_TABLE_ORDER:
+            assert table_exists(conn, name), name
+            # FTS is rebuilt from the base table, never imported
+            assert table_row_count(conn, name) == 0
+
+
+def test_existing_documents_fixture_stays_intact(tmp_path):
+    """The M1 documents fixture (13 rows) must survive the M1.5 extension."""
+    assert len(DEFAULT_DATASET.rows) == 13
+    path = tmp_path / "legacy-docs.db"
+    build_legacy_db(path)
+    with closing(open_readonly(path)) as conn:
+        assert table_row_count(conn, "documents") == 13
+        assert table_row_count(conn, "memory_sources") == 2
+
+
+# -- real adapter (auto-activates when W1-migrate-ext lands) ---------------
+async def test_migration_reconciliation_all_tables_counts_and_checksums(
+    tmp_path, legacy_full_db
+):
+    """Every portable table: row count equal + canonical content sha256 equal."""
+    cls = _real_store_class()
+    _require_migration_capability(cls)
+    target_path = tmp_path / "reconcile-all.db"
+    store = cls(str(target_path))
+    await store.initialize()
+    try:
+        await store.migrate()
+        _require_migration_capability(store)
+        report, imported = await _prepare_full_migration(store, legacy_full_db, tmp_path)
+        assert report.imported == 13
+        assert imported == EXPECTED_TABLE_ROW_COUNTS
+    finally:
+        await store.close()
+    with closing(open_readonly(legacy_full_db)) as src, closing(open_readonly(target_path)) as dst:
+        assert table_row_count(dst, "documents") == table_row_count(src, "documents")
+        for name in LEGACY_RUNTIME_TABLE_ORDER:
+            columns = LEGACY_RUNTIME_DATASET.table(name).columns
+            assert_has_columns(dst, name, columns)
+            assert table_row_count(dst, name) == EXPECTED_TABLE_ROW_COUNTS[name]
+            assert table_row_count(dst, name) == table_row_count(src, name)
+            assert table_content_sha256(dst, name, columns) == table_content_sha256(
+                src, name, columns
+            )
+
+
+async def test_migration_reconciliation_relational_integrity_counts(
+    tmp_path, legacy_full_db
+):
+    """Dangling references after the migration equal the fixture constants."""
+    cls = _real_store_class()
+    _require_migration_capability(cls)
+    target_path = tmp_path / "reconcile-integrity.db"
+    store = cls(str(target_path))
+    await store.initialize()
+    try:
+        await store.migrate()
+        _require_migration_capability(store)
+        await _prepare_full_migration(store, legacy_full_db, tmp_path)
+    finally:
+        await store.close()
+    with closing(open_readonly(target_path)) as conn:
+        counts = dangling_counts(conn)
+    assert counts == EXPECTED_DANGLING
+    frozen = {key: counts[key] for key in FROZEN_RELATION_KEYS}
+    assert frozen == {key: EXPECTED_DANGLING[key] for key in FROZEN_RELATION_KEYS}
+
+
+async def test_migration_reconciliation_fts_rebuild_row_counts(tmp_path, legacy_full_db):
+    """Rebuilt FTS indexes carry exactly one row per base-table row."""
+    cls = _real_store_class()
+    _require_migration_capability(cls)
+    target_path = tmp_path / "reconcile-fts.db"
+    store = cls(str(target_path))
+    await store.initialize()
+    try:
+        await store.migrate()
+        _require_migration_capability(store)
+        await _prepare_full_migration(store, legacy_full_db, tmp_path)
+        atoms_indexed = await store.rebuild_fts_table("memory_atoms_fts")
+        entries_indexed = await store.rebuild_fts_table("livingmemory_graph_entries_fts")
+        # re-running must not duplicate rows (ports-contract §11)
+        await store.rebuild_fts_table("memory_atoms_fts")
+        await store.rebuild_fts_table("livingmemory_graph_entries_fts")
+    finally:
+        await store.close()
+    assert atoms_indexed == EXPECTED_TABLE_ROW_COUNTS["memory_atoms"]
+    assert entries_indexed == EXPECTED_TABLE_ROW_COUNTS["graph_entries"]
+    with closing(open_readonly(target_path)) as conn:
+        assert table_row_count(conn, "memory_atoms") == EXPECTED_TABLE_ROW_COUNTS["memory_atoms"]
+        assert table_row_count(conn, "graph_entries") == EXPECTED_TABLE_ROW_COUNTS["graph_entries"]
+        assert fts_row_count(conn, "memory_atoms_fts") == EXPECTED_TABLE_ROW_COUNTS["memory_atoms"]
+        assert (
+            fts_row_count(conn, "livingmemory_graph_entries_fts")
+            == EXPECTED_TABLE_ROW_COUNTS["graph_entries"]
+        )
+
+
+async def test_migration_reconciliation_rejects_unknown_table_and_columns(tmp_path):
+    """The port whitelist and row-width validation (ports-contract §11)."""
+    cls = _real_store_class()
+    _require_migration_capability(cls)
+    store = cls(str(tmp_path / "reconcile-errors.db"))
+    await store.initialize()
+    try:
+        await store.migrate()
+        _require_migration_capability(store)
+        # frozen core objects are NOT importable
+        with pytest.raises(InvalidRequestError):
+            await store.import_legacy_rows("documents", ("doc_id",), [("x",)])
+        # unknown column
+        with pytest.raises(InvalidRequestError):
+            await store.import_legacy_rows("graph_nodes", ("no_such_column",), [(1,)])
+        # row width mismatch
+        with pytest.raises(InvalidRequestError):
+            await store.import_legacy_rows("graph_nodes", ("id",), [(1, 2)])
+        # frozen core FTS index is not a portable FTS table
+        with pytest.raises(InvalidRequestError):
+            await store.rebuild_fts_table("livingmemory_memories_fts")
     finally:
         await store.close()

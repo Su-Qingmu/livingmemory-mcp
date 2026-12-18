@@ -20,11 +20,31 @@ positional argument; if W1-core chooses a different shape, adjust the two
 from __future__ import annotations
 
 import inspect
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
+from livingmemory.migrations.documents_importer import DocumentsImporter
+from livingmemory.migrations.legacy_reader import LegacyDatabaseReader
 from livingmemory.ports import CapabilityUnavailableError, DocumentStore, MemoryDoc, VectorIndex
+from tests_new.fixtures.legacy_db import (
+    EXPECTED_DANGLING,
+    EXPECTED_TABLE_ROW_COUNTS,
+    LEGACY_RUNTIME_TABLE_ORDER,
+    build_legacy_full_db,
+)
+from tests_new.parity.migration_reconcile import (
+    MIGRATION_CAPABILITY_REASON,
+    dangling_counts,
+    find_store_class,
+    fts_match_ids,
+    fts_row_count,
+    import_runtime_tables,
+    missing_migration_capabilities,
+    open_readonly,
+    table_row_count,
+)
 
 storage_mod = pytest.importorskip(
     "livingmemory.storage",
@@ -194,3 +214,86 @@ async def test_bm25_only_degradation_end_to_end(tmp_path):
             await vector.close()
     finally:
         await store.close()
+
+# ---------------------------------------------------------------------------
+# M1.5 batch (ADR-023): full-table migration end to end
+# ---------------------------------------------------------------------------
+# 老库 -> 全部表搬入 -> 关系完整性 -> FTS 命中.
+# The adapter discovery used by the two cases above is a STRUCTURAL check over
+# the frozen port, so it fails (by design) until W1-migrate-ext implements the
+# ADR-023 methods.  This case probes the CAPABILITY instead and skips with the
+# explicit trigger condition until the methods exist.
+
+
+def _migration_store_class():
+    return find_store_class(storage_mod)
+
+
+def _require_migration_capability(target):
+    missing = missing_migration_capabilities(target)
+    if missing:
+        pytest.skip(
+            MIGRATION_CAPABILITY_REASON + " (missing: %s)" % ", ".join(missing)
+        )
+
+
+@pytest.mark.asyncio
+async def test_full_table_migration_end_to_end(tmp_path):
+    """老库 -> 全部表搬入 -> 关系完整性 -> FTS 命中 (ADR-023)."""
+    cls = _migration_store_class()
+    _require_migration_capability(cls)
+
+    legacy_path = tmp_path / "legacy-full.db"
+    build_legacy_full_db(legacy_path)
+    target_path = tmp_path / "lm-migration.db"
+
+    store = cls(str(target_path))
+    await store.initialize()
+    try:
+        await store.migrate()
+        _require_migration_capability(store)
+
+        # 1) documents: production importer over a READ-ONLY legacy source
+        with LegacyDatabaseReader(legacy_path) as reader:
+            stats = await DocumentsImporter(store).run(
+                reader.iterate_documents(),
+                source_count=reader.count_documents(),
+            )
+        assert stats.failed == 0
+        assert stats.migrated == 13
+
+        # 2) every portable runtime table (parents before children)
+        imported = await import_runtime_tables(store, legacy_path)
+        assert imported == EXPECTED_TABLE_ROW_COUNTS
+
+        # 3) rebuild the two ported FTS indexes from their base tables
+        atoms_indexed = await store.rebuild_fts_table("memory_atoms_fts")
+        entries_indexed = await store.rebuild_fts_table("livingmemory_graph_entries_fts")
+    finally:
+        await store.close()
+
+    # 4) reconciliation + FTS hits (read after close: no WAL contention)
+    with closing(open_readonly(legacy_path)) as src, closing(open_readonly(target_path)) as dst:
+        legacy_ids = dict(src.execute("SELECT id, doc_id FROM documents").fetchall())
+        target_ids = dict(dst.execute("SELECT id, doc_id FROM documents").fetchall())
+        # atoms.parent_memory_id points into the documents id space
+        assert target_ids == legacy_ids
+        assert table_row_count(dst, "documents") == 13
+        for name in LEGACY_RUNTIME_TABLE_ORDER:
+            assert table_row_count(dst, name) == EXPECTED_TABLE_ROW_COUNTS[name]
+
+        counts = dangling_counts(dst)
+        assert counts == EXPECTED_DANGLING
+
+        assert fts_row_count(dst, "memory_atoms_fts") == EXPECTED_TABLE_ROW_COUNTS["memory_atoms"]
+        assert (
+            fts_row_count(dst, "livingmemory_graph_entries_fts")
+            == EXPECTED_TABLE_ROW_COUNTS["graph_entries"]
+        )
+        # FTS hit: atom 4 ("使用 faiss 建索引时注意维度一致")
+        assert 4 in fts_match_ids(dst, "memory_atoms_fts", "atom_id", '"faiss"')
+        # FTS hit: graph entry 2 ("项目 LM-MCP 使用 faiss 建立向量索引")
+        assert 2 in fts_match_ids(dst, "livingmemory_graph_entries_fts", "entry_id", '"faiss"')
+
+    assert atoms_indexed == EXPECTED_TABLE_ROW_COUNTS["memory_atoms"]
+    assert entries_indexed == EXPECTED_TABLE_ROW_COUNTS["graph_entries"]

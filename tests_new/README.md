@@ -8,11 +8,11 @@
 | 目录 | 内容 | 当前状态 |
 | --- | --- | --- |
 | `contract/` | 八个冻结 Port 的契约测试 + 全套假实现（fakes_store / fakes_vector / fakes_ports） | **56 项全绿**。含签名冻结快照、假实现可替换性（ADR-022）、BM25-only 降级、rebuild 无 provider 必须报 CapabilityUnavailableError 且不产生新代际 |
-| `integration/` | 真实 storage/vector 适配器端到端（迁移 → 写入 → FTS → FAISS → BM25-only） | **skip 占位**：`pytest.importorskip("livingmemory.storage"/"livingmemory.vector")`，W1-core 落地模块后自动生效 |
-| `parity/` | ADR-015 迁移对账 + 召回对拍：指标库（Recall@5 宏平均 ≥95%、四路 BM25/Vector/Graph/Hybrid、top-5 重叠、RRF k=60）、≥200 query 确定性夹具生成器、迁移对账框架（含损坏 metadata、双时态不可推断、superseded 链解析、checksum） | 指标数学/夹具/对账框架**已跑通**；`test_recall_parity.py` **skip**，触发条件 = legacy 驱动（`LM_PARITY_LEGACY_DRIVER`）+ 新检索栈（`livingmemory.core`）双到位 |
+| `integration/` | 真实 storage/vector 适配器端到端（迁移 → 写入 → FTS → FAISS → BM25-only）+ **M1.5 全表迁移 e2e**（老库 → 全部表搬入 → 关系完整性 → FTS 命中） | **skip 占位**：`pytest.importorskip("livingmemory.storage"/"livingmemory.vector")`，W1-core 落地模块后自动生效；M1.5 全表迁移 e2e 额外要求适配器实现 `import_legacy_rows`/`rebuild_fts_table`（W1-migrate-ext） |
+| `parity/` | ADR-015 迁移对账 + 召回对拍：指标库（Recall@5 宏平均 ≥95%、四路 BM25/Vector/Graph/Hybrid、top-5 重叠、RRF k=60）、≥200 query 确定性夹具生成器、迁移对账框架（含损坏 metadata、双时态不可推断、superseded 链解析、checksum）；**M1.5 全表迁移对账**（每表行数 + 内容 sha256、关系完整性悬空计数、FTS 重建行数、口径实现见 `parity/migration_reconcile.py`） | 指标数学/夹具/对账框架**已跑通**；M1.5 夹具级对账**已跑通**，真库全表对账 **skip**（触发条件见下表）；`test_recall_parity.py` **skip**，触发条件 = legacy 驱动（`LM_PARITY_LEGACY_DRIVER`）+ 新检索栈（`livingmemory.core`）双到位 |
 | `regression/` | Legacy Regression 驱动：只在 AstrBot CI 布局里**只调用、只比对**，不改上游任何文件 | `test_legacy_collect_only_matches_m01_baseline` 布局存在即跑（快，~6s）；全量回归 **opt-in**（`LM_RUN_LEGACY_REGRESSION=1`，约 4 分钟） |
 | `eval/` | 离线召回质量门禁（复用上游 tests/eval 思路：合成语料 + 确定性 embedding + baseline.json + tolerance） | `-m eval` 时跑，**3 passed**。注意：这是 harness/栈级守门，不是真实语义质量；引擎间对拍归 parity（ADR-015） |
-| `fixtures/` | 合成老库夹具（老 schema documents + memory_sources，含 superseded、双时态、无法解析的异常 metadata、NULL metadata、重复文本），staging JSONL 导出 + sha256 | 可运行；schema 形状按 database-migration.md §3 的 staging 形状建模，W-migration 落地时可替换 |
+| `fixtures/` | 合成老库夹具：**M1 documents 夹具**（老 schema documents + memory_sources，含 superseded、双时态、无法解析的异常 metadata、NULL metadata、重复文本，13 行；staging JSONL 导出 + sha256）+ **M1.5 运行时表夹具**（graph_nodes/edges/entries/entry_nodes、memory_atoms、sessions/messages、memory_sources、memory_profiles(+history)、external_api_keys(+idempotency)、atom_store_fts_state；13 张可移植表 / 56 行；关系完整并注入固定数量悬空引用） | 可运行；documents 按 database-migration.md §3 的 staging 形状建模，运行时表与目标 DDL 一致（上游原样移植） |
 
 ## 如何运行
 
@@ -52,7 +52,52 @@ Set-Location <worktree 根>   # 必须显式切目录
 | integration 两个 e2e | `livingmemory.storage` 与 `livingmemory.vector`（W1-core） |
 | parity 对拍驱动 | legacy 驱动 `LM_PARITY_LEGACY_DRIVER` + `livingmemory.core` |
 | parity 对账（真库） | `livingmemory.storage` |
+| parity 全表迁移对账（M1.5，真库） | `livingmemory.storage` + 适配器实现 `import_legacy_rows` / `rebuild_fts_table`（ADR-023 §11，W1-migrate-ext） |
+| integration 全表迁移 e2e（M1.5） | 同上（另需 `livingmemory.vector` 存在，模块级 importorskip） |
 | regression 全量 | `LM_RUN_LEGACY_REGRESSION=1` + AstrBot 布局 + lm-astrbot venv |
+
+
+## M1.5 全表迁移对账口径（ADR-023）
+
+批次目标：**先补全表迁移再开 W2**。本目录只提供夹具与对账口径；迁移写入由 W1-migrate-ext 的 `DocumentStore.import_legacy_rows` / `rebuild_fts_table` 落地。
+
+### 表清单（13 张可移植运行时表 = `PORTABLE_LEGACY_TABLES`）
+
+| 表 | 夹具行数 | 关系角色 |
+| --- | --- | --- |
+| `documents` | 13 | 冻结核心表（不走 `import_legacy_rows`）；`memory_atoms.parent_memory_id`、`external_api_idempotency.memory_id` 的父表 |
+| `graph_nodes` | 5 | `graph_edges.source_node_id`/`target_node_id`、`graph_entry_nodes.node_id` 的父表 |
+| `graph_edges` | 6 | `graph_entries.edge_id` 的父表 |
+| `graph_entries` | 5 | `graph_entry_nodes.entry_id` 的父表；FTS 基表 |
+| `graph_entry_nodes` | 11 | 关联表（entry_id, node_id） |
+| `memory_atoms` | 7 | FTS 基表；`parent_memory_id` → `documents.id` |
+| `sessions` | 2 | `messages.session_id` 的父表 |
+| `messages` | 7 | 会话消息 |
+| `memory_sources` | 2 | 来源原文（memory_id → documents.id） |
+| `memory_profiles` | 2 | 画像主表 |
+| `memory_profile_history` | 3 | `profile_id` → `memory_profiles.id` |
+| `external_api_keys` | 2 | 外部 API 密钥（只存哈希） |
+| `external_api_idempotency` | 2 | `memory_id` → `documents.id` |
+| `atom_store_fts_state` | 2 | atoms FTS 状态键值 |
+| **运行时表合计** | **56** | 13 张表 |
+
+FTS **重建、不导入**：`memory_atoms_fts` ← `memory_atoms`（7）、`livingmemory_graph_entries_fts` ← `graph_entries`（5）；重建后 FTS 行数必须等于基表行数。
+
+### 关系完整性口径
+
+| 关系键 | 口径 | 夹具注入的悬空数 |
+| --- | --- | --- |
+| `memory_atoms.parent_memory_id->documents.id` | ADR-023 冻结 | 2 |
+| `graph_edges.source_node_id->graph_nodes.id` | ADR-023 冻结 | 1 |
+| `graph_edges.target_node_id->graph_nodes.id` | ADR-023 冻结 | 1 |
+| `graph_entries.edge_id->graph_edges.id` | ADR-023 冻结 | 1 |
+| `graph_entry_nodes.entry_id->graph_entries.id` | ADR-023 冻结 | 1 |
+| `graph_entry_nodes.node_id->graph_nodes.id` | ADR-023 冻结 | 1 |
+| `messages.session_id->sessions.session_id` | ADR-023 冻结 | 2 |
+| `memory_profile_history.profile_id->memory_profiles.id` | 扩展（报告，不设门禁） | 1 |
+| `external_api_idempotency.memory_id->documents.id` | 扩展（报告，不设门禁） | 0 |
+
+计数口径：子表引用列非 NULL、且父表中不存在同值父行 → 记 1 条悬空引用（`NOT EXISTS` 语义；父列 NULL 不影响计数）。期望值写死在 `tests_new/fixtures/legacy_db.py`（`EXPECTED_DANGLING`、`EXPECTED_TABLE_ROW_COUNTS`），对账实现见 `tests_new/parity/migration_reconcile.py`（关系定义、行数、内容 sha256、FTS 计数）。M1 documents 夹具（13 行）与其既有断言保持不变。
 
 ## Legacy Regression 基线（M0.1 冻结，testing-baseline.md §10）
 

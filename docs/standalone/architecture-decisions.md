@@ -118,3 +118,4 @@
 - **对 architecture.md §4 草案的修订**：① DocumentStore 增加事务工厂与数据库生命周期职责（理由见 4）；② `rebuild_indexes(fts, vector)` 拆分为 `DocumentStore.rebuild_fts()` 与 `VectorIndex.rebuild()`（避免 DocumentStore 依赖向量层）；③ VectorIndex 增加代际/检查点/reconcile；④ 补齐 SearchPort/Dialogue/Queue/Identity 方法集。
 - **门禁**：`python -m livingmemory.ports.selftest`；`livingmemory/ports` 与 `livingmemory/core` 禁 import sqlite3/aiosqlite/faiss；W3 在 `tests_new/contract/` 做契约测试。
 - **W2 启动条件**：本 ADR + ports 文件 + 契约测试齐备后由主架构师放行。
+- **修订 A1（同日，启动 W1 前）**：DocumentStore 增补 6 个向量代际元数据方法（create/update/activate/get/list/delete_vector_generation），使 livingmemory/vector/** 不必自开 SQLite 连接（守 ADR-005 单写连接与「存储实现唯一」门禁）；其余冻结点不变。详见 ports-contract.md §10。

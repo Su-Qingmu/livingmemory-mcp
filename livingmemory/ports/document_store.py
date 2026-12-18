@@ -58,6 +58,7 @@ from .types import (
     DocumentQuery,
     FtsHit,
     FtsRebuildReport,
+    IndexMetadata,
     MemoryDoc,
     SchemaMigrationReport,
     StorageHealth,
@@ -185,4 +186,47 @@ class DocumentStore(Protocol):
 
     async def health(self) -> StorageHealth:
         """Cheap diagnostic snapshot (pragma quick_check, journal mode, counts)."""
+        ...
+
+    # -- vector generation metadata (ADR-017; amendment A1 of M1 freeze) ----
+    # All SQL for vector_index_generations stays in the storage layer; the
+    # VectorIndex adapter calls these methods instead of opening its own
+    # SQLite connection.
+    async def create_vector_generation(self, meta: IndexMetadata, *, tx: TxHandle | None = None) -> int:
+        """Insert a generation row (state usually "building"); returns generation id.
+
+        Raises ConflictError when another "building" row exists for the same
+        fingerprint or an "active" row already exists and state=="active".
+        """
+        ...
+
+    async def update_vector_generation(
+        self,
+        generation: int,
+        *,
+        state: str | None = None,
+        vector_updated_at: float | None = None,
+        built_count: int | None = None,
+        total_count: int | None = None,
+        last_memory_id: int | None = None,
+        error: str | None = None,
+        tx: TxHandle | None = None,
+    ) -> None:
+        """Update checkpoint / counters / state of a generation (None = unchanged)."""
+        ...
+
+    async def activate_vector_generation(self, generation: int, *, tx: TxHandle | None = None) -> None:
+        """Atomic switch: previous active -> retired, target -> active (+activated_at)."""
+        ...
+
+    async def get_vector_generation(self, generation: int | None = None, *, tx: TxHandle | None = None) -> IndexMetadata | None:
+        """Generation metadata; generation=None returns the active one."""
+        ...
+
+    async def list_vector_generations(self, *, states: Sequence[str] | None = None) -> list[IndexMetadata]:
+        """All generations (optionally filtered by state), newest first."""
+        ...
+
+    async def delete_vector_generation(self, generation: int, *, tx: TxHandle | None = None) -> bool:
+        """Delete a retired/failed generation row (active rows are refused -> ConflictError)."""
         ...

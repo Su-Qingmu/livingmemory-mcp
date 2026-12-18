@@ -42,6 +42,12 @@
 | | `search_fts(match_expr, *, limit=10, query=None, tx=None)` | list[FtsHit] | match_expr 已由检索层分词 |
 | | `rebuild_fts(*, batch_size=2000, resume=True, on_progress=None)` | FtsRebuildReport | 可续跑、幂等 |
 | | `health()` | StorageHealth | quick_check + journal_mode + 计数 |
+| | `create_vector_generation(meta, *, tx=None)` | int | 代际元数据入库（building/active 唯一性冲突→ConflictError） |
+| | `update_vector_generation(g, *, state, vector_updated_at, built_count, total_count, last_memory_id, error, tx=None)` | None | 断点续跑游标与计数 |
+| | `activate_vector_generation(g, *, tx=None)` | None | 原子切换（旧 active→retired） |
+| | `get_vector_generation(g=None, *, tx=None)` | IndexMetadata/None | g=None 取 active |
+| | `list_vector_generations(*, states=None)` | list[IndexMetadata] | 新→旧 |
+| | `delete_vector_generation(g, *, tx=None)` | bool | 仅 retired/failed 可删 |
 | **VectorIndex** | `initialize() / close()` | — | 缺 faiss/provider 不抛错，置 enabled=False |
 | | `enabled` / `dimension`（属性）、`metadata()` | bool/int/IndexMetadata | 代际元数据（ADR-017） |
 | | `add(ids, vectors, *, tx=None) / remove(ids, *, tx=None) / add_texts(ids, texts, *, embed=None, tx=None)` | — / int | FAISS id = documents.id |
@@ -136,3 +142,9 @@ DocumentStore.initialize() → DocumentStore.migrate() → VectorIndex.initializ
 - **门禁 2（解耦）**：`livingmemory/ports/` 与检索/应用层（`livingmemory/core/`）**禁止** import sqlite3/aiosqlite/faiss；SQLite 只允许出现在 `livingmemory/storage/`，faiss 只允许出现在 `livingmemory/vector/`。
 - **门禁 3（无第二套存储）**：任何模块不得自行 `CREATE TABLE`/直接读写业务表（迁移工具的只读导出与 staging 除外）。
 - **W3 契约测试**：`tests_new/contract/` 对全部 8 个 Port 做可替换性验证（假实现必须能通过同一套契约断言）。
+
+## 10. 冻结修订 A1（M1 第一批启动前，主架构师）
+
+**动机**：冻结稿 v1 未提供向量代际元数据的写入通道，而 VectorIndex 适配器不得自开 SQLite 连接（违反 ADR-005 单写连接与「存储实现唯一」门禁）。
+
+**修订**：DocumentStore 增加 6 个向量代际方法（create / update / activate / get / list / delete_vector_generation），所有 vector_index_generations 的 SQL 仍集中在 storage 层；livingmemory/vector/** 只调用这些方法（跨包依赖方向：vector → DocumentStore 端口，不反向）。ADR-022 已记录该修订，冻结点其余内容不变。

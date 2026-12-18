@@ -40,6 +40,19 @@ async def test_create_returns_generation_id(store):
     assert await store.get_vector_generation() is None  # no active yet
 
 
+async def test_checkpoint_cursor_accepts_zero(store):
+    """ADR-017 cursor semantics: 0 means "nothing processed yet" and is valid.
+
+    The VectorIndex adapter stores last_memory_id=0 before the first batch and
+    filters the remaining source rows with `memory_id > cursor`; rejecting 0
+    would make a real FAISS rebuild fail on the very first checkpoint.
+    """
+    generation = await store.create_vector_generation(meta(7))
+    await store.update_vector_generation(generation, last_memory_id=0, built_count=0)
+    with pytest.raises(InvalidRequestError):
+        await store.update_vector_generation(generation, last_memory_id=-1)
+
+
 async def test_duplicate_building_same_fingerprint_conflicts(store):
     await store.create_vector_generation(meta(2, fingerprint="same"))
     with pytest.raises(ConflictError):

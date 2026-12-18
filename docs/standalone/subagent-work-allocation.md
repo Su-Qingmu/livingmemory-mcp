@@ -56,3 +56,4 @@
 2. `.coveragerc` 已由主架构师加 omit（`livingmemory/*`、`tests_new/*`），保证原 84% 门禁只量插件代码；不得再改。
 3. `tests_new/storage/**`、`tests_new/vector/**`、`tests_new/migration/**` 属各自 W1 任务的单元测试；W3 只写其余子目录，互不重叠。
 4. 所有 Worker 交付前跑：`python -m livingmemory.ports.selftest` 与各自测试；并在报告里写明使用的 Python 解释器绝对路径。
+> **注（2026-12-18，主架构师）**：本节「移植分支只新增目录，不改动上游既有文件」有一处已记录的例外——上游 .coveragerc 的 omit 追加了 livingmemory/*、tests_new/*，理由与备选方案见 implementation-roadmap.md「M1 第一批后更正注记」更正 2。该例外待负责人确认。

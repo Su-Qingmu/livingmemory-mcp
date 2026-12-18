@@ -56,3 +56,10 @@
 ### 4. M1 完成判据（DoD）
 - 上述 5 项验收全部有证据（日志/测试/指标输出）；
 - 未验证事项单列；不得把推断写成完成。
+---
+
+## M1 第一批后更正注记（2026-12-18，追加式，不覆盖上文）
+
+> **更正 1（Python 基线）**：上文 §1 的「M1 开发/测试基线 = Python 3.12 独立环境」**已被 ADR-013 二次修订取代**（见 architecture-decisions.md：V1 开发/运行基线 = **Python 3.14（本机 3.14.2）**，**3.12 为兼容下限**），并由 ADR-021（CI 双版本矩阵）保证向下兼容。上文 §1 的依赖表述同理按 ADR-020 校正（httpx2 而非 httpx、anyio>=4.10 仅在 Python>=3.14 时）。
+> **更正 2（.coveragerc 属唯一被改动的上游已跟踪文件）**：移植分支新增了 livingmemory/、tests_new/、spikes/ 三个目录，而上游 .coveragerc 的 `source = .` 会把它们计入插件 84% 覆盖率门禁。为保持「原插件门禁只量插件代码」，主架构师在 .coveragerc 的 `omit` 追加了两行（livingmemory/*、tests_new/*，并附注释说明）。这是**对上游已跟踪文件的唯一改动**，与 module-migration-map §6「移植分支只新增目录、不改动上游既有文件」存在偏差，特此记录并提请负责人确认；若负责人要求零偏差，替代方案是回退该文件并改为在 standalone workflow 中用 `--rcfile=tests_new/coveragerc-standalone.ini` 传参（但上游 test.yml 的插件 job 会因此把新目录计入覆盖率）。
+> **更正 3（第一批实际完成范围）**：M1 第一批已交付 W1-core / W1-vector / W1-migrate / W3 与 MCP Spike（详见 m1-batch1-report.md），其中**图谱/atoms 等非 documents 表本批只做结构与行数对账并明确标注未迁移**，Recall@5 真实对拍与 Graph 路验证属 W2 之后范围。

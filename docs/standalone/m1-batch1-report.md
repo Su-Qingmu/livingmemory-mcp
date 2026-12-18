@@ -189,3 +189,16 @@ W2 启动前建议主架构师先做两件小事（不影响启动）：补 livi
 - 所有命令执行前清空 HTTP_PROXY/HTTPS_PROXY、置 NO_PROXY=*
 - 子代理模型：W1-core 与 W3 = custom_provider:nvidia/z-ai/glm-5.3-flash（该模型无 thinking effort 档位）；W1-vector / W1-migrate / Spike = minimax/DeepSeek-Flash（qiqi / SiliconFlow / inferbase 因额度与限流不可用）
 - 上游回归实测：1 failed / 1762 passed / 2 deselected（183.01s）；coverage TOTAL 86%，--fail-under=84 exit 0
+
+## 8. 需要负责人拍板的三件事
+
+1. **`.coveragerc` 是唯一被改动的上游已跟踪文件**（omit 追加 `livingmemory/*`、`tests_new/*`，理由：上游 `source = .` 会把新目录计入插件 84% 门禁）。这与「移植分支只新增目录、不改动上游既有文件」存在偏差，**请确认保留，或改为在 standalone workflow 用 `--rcfile` 传参并接受上游插件 job 覆盖率被新目录稀释**。
+2. **图谱/atoms 等非 documents 表本批未迁移**（完成条件 3 只达成一半）：迁移工具已具备只读源库 + 逐行报告 + 幂等续跑 + 对账能力，扩展到全表搬运与图谱关联对账是独立一批的工作量。**请决策：W2 之后单独排一批做全表迁移，还是先跑 W2。**
+3. **「102 个新增测试项」的来源**：实测（CI 布局 collect = 1763 + 2 deselected，与 M0.1 基线逐项吻合）**没有**这一增量，「102」在收集输出中找不到对应物。若该数字来自某次特定审查记录或人工观察，请指出来源，我据此补测或更正文档；否则文档维持「无对应物」的如实表述。
+
+## 9. 补充说明（主架构师自审）
+
+- 本轮唯一产品侧改动（`last_memory_id` 游标校验）**已补针对性单测**：`tests_new/storage/test_storage_vectors.py::test_checkpoint_cursor_accepts_zero`（0 被接受、-1 抛 InvalidRequestError）。
+- WAL 绕过（设 journal_mode 后执行一次空 `BEGIN IMMEDIATE; COMMIT`）**只在启动路径 `apply_journal_mode=True` 且 journal_mode=WAL 时执行**，热路径连接不触发。
+- MCP Spike 报告（44.7KB / 399 行）已通读，结尾为「M3 实施建议清单 + 实测依赖清单」，无截断。
+- CI 布局副本（reference/AstrBot/data/plugins/astrbot_plugin_livingmemory）当前为**脏状态**（`.coveragerc` 已修改 + 新增 livingmemory/、tests_new/、spikes/、docs/standalone/ 未跟踪），这是本轮为做回归验证同步主分支内容的结果；下次基线对比前需恢复或书面记录其状态。

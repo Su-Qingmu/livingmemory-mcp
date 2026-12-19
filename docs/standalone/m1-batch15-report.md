@@ -199,6 +199,10 @@ M1.5 批次已完成并具备 W2 启动条件，但有 3 项需要负责人表�
 
 现状：上游插件门禁 **84%**（实测 86%，通过）；独立服务侧暂按 **80** 执行（W3 按授权设定），本批次未改动。两者是否统一需要负责人决定（涉及 CI workflow 与 `.coveragerc` 口径）。
 
+> **负责人 2026-12-19 决策：维持 80，不统一到 84；统一与否推迟到 W2 完成后评估。** 已登记为 **ADR-024**，并同步更新 `tests_new/coveragerc-standalone.ini` 注释、`.github/workflows/standalone.yml` 注释与 `tests_new/README.md` 存证行。
+>
+> 决策依据（本轮补充实测，按 CI 同款命令 `coverage run --rcfile=tests_new/coveragerc-standalone.ini -m pytest -q -c tests_new/pytest.ini tests_new`）：独立服务覆盖率 **81%**（4308 语句 / 679 未覆盖 / 196 分支部分覆盖），距 80 门禁仅 **1 个百分点**。拉低的主因是 `livingmemory/kernel/text_processor.py` 仅 **54%**（内核尚未接线，属 W2 范围）与 `livingmemory/ports/selftest.py` 记 **0%**（CLI 自检入口，由 CI 单独执行，不在 pytest 覆盖内）。此时改用 84 会直接红灯，且无法区分「新增代码未覆盖」与「门禁口径变化」。
+
 ### 10.3【决策】W2 引擎解耦是否现在启动
 
 按 ADR-023 决策 3，M1.5 通过即启动 W2。当前状态：M1.5 的 10 条完成条件中 9 条 ✅、1 条 ⚠️（`--resume` 的唯一键冲突跳过分支未在真实冲突样本上验证，其余幂等语义已实测）。**建议：等负责人审查本报告后再启动 W2**，以便把 §10.1 的口径确认一并纳入 W2 的起点。

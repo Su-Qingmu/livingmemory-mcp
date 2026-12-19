@@ -134,3 +134,9 @@
   3. **校验路径必须看到全部状态**：迁移对账读取目标端必须覆盖 `active / archived / superseded / deleted` 四种状态。默认查询 `DocumentQuery.statuses` 恒为 `("active",)`（**记忆读取语义不变**），迁移校验不得复用默认查询——否则含非 active 行的老库会被误判「目标缺失」并卡死 `--validate` 门禁。
   4. **关系清单补齐**：`memory_profile_history.profile_id → memory_profiles.id` 纳入关系完整性对账（此前只在夹具口径内，报告口径缺失）。
   5. **生产路径必须有验收用例**：验收用例除驱动冻结端口方法外，还须覆盖**生产迁移路径**（CLI → DocumentsImporter + RuntimeTableImporter → 对账），并逐格比对源/目标，证明差异集合恰等于登记的 `transformations`。
+### ADR-024 独立服务覆盖率门槛维持 80，不与上游 84 统一（2026-12-19，负责人决策）
+
+- **背景**：上游插件门禁为 **84%**（实测 86% 通过）；独立服务侧自 M1 起按 **80** 执行（W3 按授权设定），「是否统一为 84」一直挂在待确认状态。M1.5 集成后按 CI 同款命令实测独立服务覆盖率 = **81%**（4308 语句 / 679 未覆盖 / 196 分支部分覆盖），距 80 门禁仅 **1 个百分点**。拉低的主因：`livingmemory/kernel/text_processor.py` 仅 **54%**（内核尚未接线，属 W2 范围）、`livingmemory/ports/selftest.py` 记 **0%**（它是 CLI 自检入口，由 CI 单独执行，不在 pytest 覆盖内）。
+- **决定**：**维持 80**，本轮不统一到 84；统一与否推迟到 **W2 完成后再评估**（负责人 2026-12-19 决策）。
+- **后果**：M1/M1.5 阶段不会被 84 门禁卡住；W2 继续新增代码（内核接线、召回栈），届时若决定统一到 84，需先补 `kernel/` 与 `ports/selftest.py` 的覆盖，再同步调 `tests_new/coveragerc-standalone.ini` 的 `fail_under` 与 `.github/workflows/standalone.yml` 的注释。
+- **替代**：立即统一到 84（拒绝：当前 81% 直接不达标，CI 会红灯，且无法区分「新增代码未覆盖」与「门禁口径变化」两类原因）。

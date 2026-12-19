@@ -41,7 +41,7 @@ Set-Location <worktree 根>   # 必须显式切目录
 
 * 上游根 `pytest.ini`（`testpaths = tests`、`asyncio_mode = strict`、`-m "not eval"`）**保持原样**，负责上游插件套件；本目录的 `tests_new/pytest.ini` 只管独立服务测试树，二者互不收集对方。
 * 上游 `.coveragerc` 已显式 `omit` `livingmemory/*` 与 `tests_new/*`（插件覆盖率门禁不含独立服务），因此两套覆盖率互不污染。
-* 覆盖率门槛：独立服务先按 **80** 执行；最终是否与上游统一为 84，由主架构师确认（本行即为存证）。
+* 覆盖率门槛：独立服务按 **80** 执行（`tests_new/coveragerc-standalone.ini` 的 `fail_under = 80`）。**负责人 2026-12-19 决策（ADR-024）：维持 80，与上游 84 的统一推迟到 W2 完成后评估。** M1.5 集成后按 CI 同款命令实测 **81%**（4308 语句 / 679 未覆盖），距门禁 1 个百分点；拉低的主因是 `kernel/text_processor.py`（54%，内核未接线，属 W2）与 `ports/selftest.py`（0%，CLI 自检入口，不在 pytest 覆盖内）。
 * markers 口径一致：`eval` 默认排除、`-m eval` 显式开启；`contract` / `integration` / `regression` 为本目录新增。
 
 ## skip 的铁律

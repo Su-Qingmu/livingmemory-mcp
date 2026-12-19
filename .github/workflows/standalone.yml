@@ -69,9 +69,9 @@ jobs:
           python -m coverage run --rcfile=tests_new/coveragerc-standalone.ini -m pytest -q -c tests_new/pytest.ini tests_new
           python -m coverage report --rcfile=tests_new/coveragerc-standalone.ini
 
-      # 覆盖率门槛先设 80（实测 83%）；最终是否与上游统一为 84 由主架构师确认
-      # （tests_new/README.md 有存证）。
-      - name: Check coverage threshold (80, pending architect decision on 84)
+      # 覆盖率门槛 80。负责人 2026-12-19 决策（ADR-024）：维持 80，
+      # 与上游 84 的统一推迟到 W2 完成后评估。M1.5 集成后实测 81%。
+      - name: Check coverage threshold (80, owner decision ADR-024 keep 80)
         run: python -m coverage report --rcfile=tests_new/coveragerc-standalone.ini
 
       # 离线召回质量门禁（-m eval 显式开启，覆盖 addopts 的 -m "not eval"）。

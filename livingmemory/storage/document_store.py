@@ -296,6 +296,36 @@ def _build_filters(query: DocumentQuery | None) -> tuple[str, list[Any]]:
                 raise InvalidRequestError("space_ids must contain non-empty strings")
         clauses.append("space_id IN (%s)" % ", ".join("?" * len(spaces)))
         params.extend(spaces)
+    if q.session_ids:
+        sessions = list(dict.fromkeys(q.session_ids))
+        for session in sessions:
+            if not isinstance(session, str) or not session:
+                raise InvalidRequestError("session_ids must contain non-empty strings")
+        clauses.append("session_id IN (%s)" % ", ".join("?" * len(sessions)))
+        params.extend(sessions)
+    if q.persona_id is not None:
+        if not isinstance(q.persona_id, str) or not q.persona_id:
+            raise InvalidRequestError("persona_id must be a non-empty string or None")
+        clauses.append("persona_id = ?")
+        params.append(q.persona_id)
+    if q.origins:
+        origins = list(dict.fromkeys(q.origins))
+        for origin in origins:
+            if origin not in VALID_ORIGINS:
+                raise InvalidRequestError(f"unknown origin {origin!r}")
+        clauses.append("origin IN (%s)" % ", ".join("?" * len(origins)))
+        params.extend(origins)
+    if q.before is not None:
+        before = q.before
+        if not isinstance(before, (tuple, list)) or len(before) != 2:
+            raise InvalidRequestError("query.before must be a (created_at, id) pair")
+        created_at, doc_id = before
+        if not _is_number(created_at):
+            raise InvalidRequestError("query.before[0] must be a number")
+        if isinstance(doc_id, bool) or not isinstance(doc_id, int) or doc_id < 0:
+            raise InvalidRequestError("query.before[1] must be a non-negative integer")
+        clauses.append("(created_at < ? OR (created_at = ? AND id < ?))")
+        params.extend((float(created_at), float(created_at), int(doc_id)))
     for attr, column, op in (
         ("created_after", "created_at", ">="),
         ("created_before", "created_at", "<"),

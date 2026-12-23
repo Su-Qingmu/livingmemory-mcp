@@ -140,3 +140,33 @@
 - **决定**：**维持 80**，本轮不统一到 84；统一与否推迟到 **W2 完成后再评估**（负责人 2026-12-19 决策）。
 - **后果**：M1/M1.5 阶段不会被 84 门禁卡住；W2 继续新增代码（内核接线、召回栈），届时若决定统一到 84，需先补 `kernel/` 与 `ports/selftest.py` 的覆盖，再同步调 `tests_new/coveragerc-standalone.ini` 的 `fail_under` 与 `.github/workflows/standalone.yml` 的注释。
 - **替代**：立即统一到 84（拒绝：当前 81% 直接不达标，CI 会红灯，且无法区分「新增代码未覆盖」与「门禁口径变化」两类原因）。
+
+### ADR-025 W2 引擎解耦的范围、scope 映射与批次划分（2026-12-23，主架构师）
+
+- **触发**：负责人 2026-12-23 指示「不要提交任何 pr 到原仓库」，并授权主架构师「根据现状自主评估是否继续 W2」。评估结论：M1/M1.5 门禁已全绿（主分支 232 → 253 passed、M1 脚本 27/27、M1.5 脚本 61/61、上游 1762 passed / 86% 零退化），而 M1 完成判据第 2 条「BM25-only 写入→检索闭环可跑通」只能由引擎层补齐 —— 故 **W2 启动**，且全程**不向原仓库提交任何 PR**（copy-on-extract 约束不变，上游保持只读）。
+- **批次划分**：W2 分三批。**W2a（本批）= 引擎底座 + BM25 路 + 写侧 + 读侧 + 装配**；**W2b = atom/graph 存储与图谱路**；**W2c = 向量路完整接线与 Recall 对拍**。本批只交付 W2a；W2b/W2c **未启动**。
+- **上游耦合面的处置**（依据 module-migration-map §3）：A 级（processors/models/prompts/base/utils）随用到随搬；B 级（managers/retrieval）按算法逐行搬运、只换宿主接缝；C 级（astrbot_compat / plugin_initializer / event_handler / page_api）与 D 级（main.py / passive_capture / service_protocol）**不在独立服务范围内**，不搬。
+- **scope 映射（本 ADR 的核心语义决策）**：
+
+  | 上游概念 | 独立服务 | 理由 |
+  | --- | --- | --- |
+  | `session_id`（= unified_msg_origin，记忆作用域） | `space_id` | module-migration-map §3「UMO 字符串约定原样保留，映射为 space」；space 是授权单元（ports-contract §3.10） |
+  | `persona_id` | `persona_id` | 一一对应，冻结 schema 已有物理列 |
+  | `adapter_id` | 无 | 独立服务无适配器概念；上游 `adapter_sql` 在无适配器上下文时本就返回常量 `"1"`（不过滤） |
+  | `visibility`（public/private） | 由 space 隔离表达 | 独立服务以 grant 决定可见性，上游 visibility 降级为 metadata 字段 |
+  | `origin`（上游是 origin 字符串） | `origin` 列（owner/agent/untrusted/system） | **语义不同，不可直接沿用**；上游 origin 过滤路径（`plugin_origin_sql`，公开共享池）本批**不实现**，列入 W2c |
+
+- **替换的宿主接缝**（算法与参数一律不动，只换接缝）：
+  1. `from astrbot.api import logger` → `livingmemory.logging.logger`（标准库 logging 垫片）；
+  2. `aiosqlite` / `open_connection` → 冻结的 `DocumentStore` 端口（引擎层禁止 import sqlite3/aiosqlite/faiss，ADR-022 门禁 2）；
+  3. 上游 BM25 的 `add_document/update_document/delete_document` 直写 FTS → 由存储层在同一事务内维护 FTS 行；
+  4. 上游 FAISS → 冻结的 `VectorIndex` 端口（可选；未配置 provider 时 `enabled=false`）。
+- **算法与参数冻结（照抄上游，不改）**：BM25 分词与 CJK 二元组、单字汉查询前缀规则、**过滤先于 LIMIT**、分数归一化方向（`(max-score)/range`，最佳命中=1.0）；RRF `k=60`；融合模式默认 `score`（bm25 权重 0.5、共识加成 0.25）；加权 alpha/beta/gamma = 0.5/0.25/0.25、`decay_rate=0.01`、参考时间取 `max(create_time, last_access_time)`；MMR `lambda=0.7`；候选倍数 3。
+- **契约扩展 A5**：`DocumentQuery` 增加 `session_ids` / `persona_id` / `origins` / `before`（见 ports-contract.md §12）。动机：上游 BM25 在 LIMIT **之前**用 SQL 过滤作用域；若在引擎层事后过滤，其他空间的行会挤占候选池 —— 那等于改算法，故过滤必须下推到存储层 SQL。
+- **本批明确的降级与缺口（不得写成已完成）**：
+  - **去重（0.92 阈值）依赖向量相似度**：上游在无向量时同样跳过（`find_similar_memory` 返回 None）→ 无 provider 时不产生 duplicate/merged，与上游降级分支一致，**不是**漏做。
+  - **atoms / graph entries / source 记录本批未写**：上游对应 store 未接线时同样跳过，列入 W2b。
+  - **graph 路未接线**：显式请求 graph 路抛 `CapabilityUnavailableError`，不静默返回空集。
+  - **向量路的 scope 过滤在检索之后执行**（冻结端口无 scope 参数），候选不足时会少于 k，列入 W2c 修正。
+  - **Recall@5 真实对拍（≥95%）仍未执行**：需要真实老库与上游同源驱动，属 W2c 之后；本批只验证了 BM25 闭环与算法数值对拍。
+- **子代理**：本批派 1 个**只读**复审子代理（verifier）对拍上游算法；计划使用 `custom_provider:qiqi/gpt-6.2-sol`，但该键在当前模型目录**已不可用**（运行时拒绝派工），实际改用**继承模型**执行。

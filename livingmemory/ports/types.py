@@ -88,6 +88,15 @@ class DocumentQuery:
     updated_after: float | None = None
     after_id: int | None = None
     limit: int | None = None
+    # -- A5 (W2a): scope filters required by the upstream BM25 scope rule ----
+    # The upstream BM25 route applies scope/status filters *before* LIMIT, so
+    # the filters have to reach SQL.  Post-filtering in the engine would let
+    # rows of other scopes crowd the candidate pool away (algorithm change).
+    session_ids: tuple[str, ...] | None = None
+    persona_id: str | None = None
+    origins: tuple[str, ...] | None = None
+    # Newest-first cursor: (created_at, id) strictly older than this pair.
+    before: tuple[float, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)

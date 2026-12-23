@@ -186,3 +186,21 @@ DocumentStore.initialize() → DocumentStore.migrate() → VectorIndex.initializ
 2. **状态表的格式标记由目标库决定**：`atom_store_fts_state.fts_format` 记录 FTS 索引的构建口径，迁移后写为 `tokenized`（新库恒用 kernel 分词重建 `memory_atoms_fts`）。该键是本批次唯一允许的语义改写；该表其余键值必须逐字相等。验收口径据此收窄为「12 张数据表逐字相等 + 1 张状态表除 `fts_format` 一键外逐字相等」。
 3. **对账读取范围**：迁移对账读取目标端时必须覆盖全部四种文档状态（active / archived / superseded / deleted），**不得复用默认只返回 active 的查询**（默认查询 `DocumentQuery.statuses` 的记忆读取语义不变）。
 4. **关系完整性对账清单**（冻结）：atoms.parent_memory_id→documents.id、graph_edges.source_node_id/target_node_id→graph_nodes.id、graph_entries.edge_id→graph_edges.id、graph_entry_nodes.entry_id→graph_entries.id、graph_entry_nodes.node_id→graph_nodes.id、messages.session_id→sessions.session_id、memory_profile_history.profile_id→memory_profiles.id、memory_sources.memory_id→documents.id、graph_edges.source_memory_id→documents.id、graph_entries.source_memory_id→documents.id、graph_entries.vector_doc_id→documents.id、external_api_idempotency.memory_id→documents.id。
+
+## 12. 冻结修订 A5：W2a 引擎接线的查询过滤扩展（2026-12-23，ADR-025）
+
+与 §10（A1）、§11（A2/A3/A4）并行生效，**不覆盖**上文。
+
+1. **`DocumentQuery` 新增四个可选过滤字段**（缺省行为不变）：
+
+   | 字段 | 类型 | 语义 |
+   | --- | --- | --- |
+   | `session_ids` | `tuple[str, ...] | None` | `session_id IN (...)`；为空/None 表示不过滤 |
+   | `persona_id` | `str | None` | `persona_id = ?` |
+   | `origins` | `tuple[str, ...] | None` | `origin IN (...)`；取值必须属于 owner/agent/untrusted/system |
+   | `before` | `tuple[float, int] | None` | 新→旧游标：`(created_at, id)` 严格更旧（游标分页用） |
+
+2. **动机**：上游 BM25 路线在 LIMIT **之前**用 SQL 过滤作用域与状态（源码注释：*"Apply scope and status before LIMIT so other sessions cannot crowd out hits"*）。独立服务的过滤下推到存储层，作用域过滤必须进 SQL；若在引擎层事后过滤，其他空间的行会挤占候选池 —— 那是改算法，不是移植。
+3. **边界**：`session_ids` 的元素必须是非空字符串；`persona_id` 必须是非空字符串或 None；`origins` 含非法取值 → `InvalidRequestError`；`before` 必须是 (number, 非负整数) 二元组，否则 `InvalidRequestError`。
+4. **不变量**：`DocumentQuery.statuses` 的默认**记忆读取语义不变**（仍为 `("active",)`）；A5 只增加可选字段，不改变任何既有字段的默认值与含义。迁移对账仍须显式覆盖全部四种状态（A4.3 不变）。
+5. **所有权**：本次扩展由主架构师（契约独占者）实施，SQL 实现落在 `livingmemory/storage/**`；引擎层只构造 `DocumentQuery`，不写 SQL。

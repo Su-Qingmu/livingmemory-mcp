@@ -152,3 +152,17 @@
 ## 6.5 上游回归零退化的边界
 
 上游插件代码**一个字节都没有改**（copy-on-extract：只复制、不移动/删除/修改上游 `storage/`、`core/`、`tests/`、`main.py`、`pytest.ini`、`.github/**`；唯一例外 `.coveragerc` 已获批保留并在 ADR-023 登记）。本批新增的 `livingmemory/engine/**` 位于移植分支的新增目录内，上游 CI 布局的 `pytest.ini` 不收集它，故上游测试面与覆盖率口径保持恒定。
+
+## 10. 独立复审子代理的实况（如实登记）
+
+本批按协作约定派了 1 个**只读**复审子代理（verifier）做上游算法对拍。派工时计划使用 `custom_provider:qiqi/gpt-6.2-sol`，但该键在当前模型目录**已不可用**（运行时直接拒绝派工：*"Model ... from task-model-override is unavailable in the current catalog"*），改用**继承模型**重派。
+
+该子代理运行约 **30 分钟、零输出**，判定为上游挂起，已终止。**因此本批没有拿到独立第三方复审结论**，这一点如实登记，不得当作「已复审通过」。
+
+替代的保真证据（本批实际做过的）：
+
+1. **数值对拍（可复现）**：`scripts/verify_standalone_w2.py` 的 7 项算法断言把 BM25 归一化、RRF 排名融合（k=60）、分数融合（0.5 权重 + 0.25 共识加成）、混合加权（alpha/beta/gamma + decay_rate）、时间衰减参考时间（`max(create_time, last_access_time)`）逐条与上游公式比对，19/19 PASS。
+2. **逐行等价抽检（人工核对）**：CJK 字符范围 —— 上游 `re.compile(r"[一-鿿]+")` 与本端口 `re.compile(r"[\u4e00-\u9fff]+")` 编译后 pattern **完全相同**、对同一中英混排样本命中一致；MMR 词袋与打分 —— 上游与本端口的 `_token_set`、`[a-z0-9]+` 词元正则、CJK 连续段切分、Jaccard 计算式、`mmr_lambda * final_score - (1 - mmr_lambda) * max_sim` **逐字符一致**。
+3. **回归兜底**：上游 1762 项测试逐项一致（零退化），上游对检索与加权有大量既有断言。
+
+**建议**：若负责人要求独立第三方复审结论，需在模型目录恢复后再派一轮；本批不据此宣称「已复审通过」。

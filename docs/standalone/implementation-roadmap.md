@@ -128,3 +128,15 @@ W2b1 交付：atom / source 存储移植（上游 `storage/atom_store.py` + `sav
 实测：主分支 `tests_new` **286 passed / 2 skipped / 3 deselected**；W2 门禁 **27/27**；M1 **27/27**、M1.5 **61/61**；独立覆盖率 **82%**（门槛 80，exit 0）。详见 `docs/standalone/w2b1-report.md`。
 
 **下一步**：W2b2（图谱存储 + 图谱抽取 + 图谱路 + `graph` route）待放行；远程 `origin/standalone/mcp-service` 仍为 M0.1 的 `0edea50`，不推送。
+
+## W2b2 批次完成状态（2026-12-24，主架构师，追加式）
+
+负责人 2026-12-24 指示「现在就开 W2b2」。按 **ADR-026**，W2b2 = graph 存储 + 图谱抽取 + 图谱路检索 + `graph` route 接线；按 **ADR-027**（追加式）登记本批的 scope 落点、写侧失败语义、端口扩展 A7 与逐条等价改写。
+
+W2b2 交付：图谱领域模型（`livingmemory/models/graph_models.py`，与上游逐行一致）、图谱抽取器与实体解析器（`livingmemory/kernel/**`，与上游逐行一致）、图谱存储层（`livingmemory/storage/graph_store.py`，SQL 单点收敛）、两个图谱检索器（`livingmemory/engine/retrieval/**`）、契约 **A7**（`DocumentStore` 新增 7 个图谱窄方法，八端口清单不变）、`WritePort.write` 原子集补成「documents + FTS + atoms + **graph** + source」并落在**同一事务**（冻结契约 §5 口径）、`graph` route 接线（`routes=("graph",)`）。
+
+关键语义决策（ADR-027）：`graph_entries.session_id` 物理列承载 `space_id`（ADR-025 映射延续）；图谱写入失败**整单回滚**（偏离上游「失败只记日志」，失败面严格小于上游）；节点检索固定走 `LIKE`（上游两分支谓词相同，索引只是加速器）；图谱入口 FTS 统一到内核口径（索引侧与查询侧同口径）。**已知缺口**：M1.5 迁移进来的上游 UMO 值在 space 过滤下默认不可见（仅影响图谱路对遗留数据的召回），补救留 M4。
+
+实测：主分支 `tests_new` **320 passed / 2 skipped / 3 deselected**；W2 门禁 **66/66**；M1 **27/27**、M1.5 **61/61**；独立覆盖率 **82%**（门槛 80，exit 0）；上游回归 **1 failed / 1762 passed / 2 deselected**（唯一失败为既有 Node 24 资产构建项，与本批无关）、插件覆盖率 **86%**（exit 0）。详见 `docs/standalone/w2b2-report.md`。
+
+**下一步**：W2c（向量路完整接线 + Recall@5 真实对拍）待放行；远程 `origin/standalone/mcp-service` 仍为 M0.1 的 `0edea50`，M1 / M1.5 / W2a / W2b1 / W2b2 的提交**一律不推送**。

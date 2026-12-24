@@ -154,7 +154,7 @@
 
 ## 9. 提交与远程状态
 
-- 本地分支：`standalone/mcp-service`，本批提交后共 **34 个本地提交**，**全部未推送**。
+- 本地分支：`standalone/mcp-service`，本批提交后共 **35 个本地提交**（`git rev-list --count 0edea50..HEAD`，含合并提交），**全部未推送**。
 - 远程 `refs/heads/standalone/mcp-service` 仍为 M0.1 的 `0edea50`；远程 master 为 `8864655`。
 - **未向原仓库提交任何 PR**（负责人 2026-12-24 指示「不要提交任何 pr 到原仓库」）。
 - 上游 `storage/`、`core/`、`tests/`、`main.py`、`pytest.ini`、`.github/**` **零改动**（copy-on-extract 约束）。

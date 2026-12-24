@@ -170,3 +170,18 @@
   - **向量路的 scope 过滤在检索之后执行**（冻结端口无 scope 参数），候选不足时会少于 k，列入 W2c 修正。
   - **Recall@5 真实对拍（≥95%）仍未执行**：需要真实老库与上游同源驱动，属 W2c 之后；本批只验证了 BM25 闭环与算法数值对拍。
 - **子代理**：本批派 1 个**只读**复审子代理（verifier）对拍上游算法；计划使用 `custom_provider:qiqi/gpt-6.2-sol`，但该键在当前模型目录**已不可用**（运行时拒绝派工），实际改用**继承模型**执行。
+
+### ADR-026 W2b 拆分与写侧完整原子集（2026-12-24，主架构师）
+
+- **触发**：负责人 2026-12-24 指示「现在就开 W2b」。按 ADR-025，W2b = atom/graph 存储移植与图谱路接线。
+- **批次再拆分（追加式，不覆盖 ADR-025）**：实测上游图谱侧需要移植 4 组模块约 3200 行（`core/models/graph_models.py`、`core/processors/entity_resolver.py` + `graph_extractor.py`、`storage/graph_store.py` + `graph_store_read/write/snapshot.py`、`core/managers/graph_memory_manager.py`、`core/retrieval/graph_retriever.py` + `graph_keyword_retriever.py`），且图谱路的排序语义需要单独设计。故把 W2b 拆为：
+  - **W2b1（本批）= atom 存储 + source 存储 + 写侧完整原子集**：把冻结契约 `WritePort.write` 的原子集从「documents + FTS」补成「documents + FTS + atoms + source」。
+  - **W2b2 = graph 存储 + 图谱抽取 + 图谱路检索 + graph route 接线**。
+  - W2c 不变（向量路完整接线 + Recall@5 真实对拍）。
+  - 拆分理由：① atom 是纯写入侧组件，直接兑现冻结契约的原子集要求；② 上游对 atoms 与 graph 的失败语义不同（atom 写失败 = 致命并回滚；graph 索引失败 = 仅记日志，由重建对账兜底），分开做能让两套语义各自被测试覆盖；③ 一次搬 3200 行会把单批的验证周期拖得过长。
+- **领域模型层**：上游把 `core/models/memory_atom.py` 放在 core 下并被 engine 与 storage 同时 import；独立服务镜像为共享包 `livingmemory/models/**`（`memory_atom.py` + `json_utils.py`），使 storage 与 engine 互不依赖。
+- **端口扩展 A6**：`DocumentStore` 增加 7 个窄方法（`insert_atoms` / `list_atoms_by_parent` / `delete_atoms_by_parent` / `count_atoms` / `upsert_memory_source` / `get_memory_source` / `delete_memory_source`）。**八端口清单不变**（沿用 ADR-023 A2 的处置逻辑：不新增整套表访问端口，SQL 仍全部收敛在 `livingmemory/storage/**`）。
+- **原子性与上游的差异（刻意）**：上游写路径先提交文档、再单独提交 atoms；atom 失败时**文档不回滚**（错误抛给调用方，文档残留），只有 source 写入失败才会删掉刚写的记忆。独立服务按冻结契约 §5 用**一个事务**写 documents + FTS + atoms + source：任一环节失败 → 全部回滚。因此本服务的失败面**严格小于**上游（上游在 atom 失败时会留下孤儿文档）。这是契约要求，不是算法改动。
+- **atom FTS 口径（刻意）**：上游 atom FTS 内容 = 纯词元（`" ".join(tokenize_async(...))`）；独立服务沿用 M1.5 已写入迁移库的**内核口径**（jieba 词元 + CJK 二字组，`preprocess_for_bm25`），与 `atom_store_fts_state.fts_format='tokenized'`（ADR-023 A4）一致，索引侧与查询侧同口径；不新增第二套口径。
+- **scope 映射（沿用 ADR-025）**：上游 atom 的 `adapter_sql` 归属过滤在独立服务不存在（无适配器维度），故 `count_atoms` / `count_by_type` / `get_stats` 不加该过滤 —— 与上游「无适配器上下文时不过滤」的分支一致。
+- **未做的部分（列入 W2b2 / M4）**：atom 检索路（scope 过滤的 `search_fts`）、`touch` / `reinforce`、过期清扫（`expire_stale_atoms` / `cleanup_forgotten` / `forget_expired_atoms`）、graph 存储与图谱路、上游 `classify_atoms` 的自动原子抽取（上游在 `summary_schema_version == "v2"` 时自动派生原子；独立服务只写调用方显式给出的原子）。

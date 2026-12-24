@@ -51,7 +51,18 @@ resumably.  Vector rows are NOT touched by this port.
 """
 from __future__ import annotations
 
-from typing import AsyncContextManager, AsyncIterator, Callable, Protocol, Sequence, runtime_checkable
+from typing import (
+    Any,
+    AsyncContextManager,
+    AsyncIterator,
+    Callable,
+    Mapping,
+    Protocol,
+    Sequence,
+    runtime_checkable,
+)
+
+from livingmemory.models.memory_atom import MemoryAtom
 
 from .context import TxHandle
 
@@ -286,6 +297,77 @@ class DocumentStore(Protocol):
         * The call is one transaction (or joins `tx`); returns the number of
           inserted rows.
         """
+        ...
+
+    # -- atoms and sources (W2b1 batch; ADR-026) ---------------------------
+    # The engine owns no SQL: atoms and source messages live in the storage
+    # layer like every other business table, and the engine reaches them
+    # through these narrow port methods.
+    async def insert_atoms(
+        self,
+        parent_memory_id: int,
+        atoms: Sequence[MemoryAtom],
+        *,
+        tx: TxHandle | None = None,
+    ) -> list[int]:
+        """Insert the memory atoms owned by one memory document.
+
+        * The time-derived fields (created_at / last_accessed_at / ttl_days /
+          decay_type / expires_at) are recomputed by the storage layer, as
+          upstream does.
+        * Each atom also gets one FTS row in the same transaction.
+        * Returns the new atom ids in input order.
+        """
+        ...
+
+    async def list_atoms_by_parent(
+        self,
+        parent_memory_id: int,
+        *,
+        tx: TxHandle | None = None,
+    ) -> list[MemoryAtom]:
+        """Return the atoms owned by one memory document (oldest first)."""
+        ...
+
+    async def delete_atoms_by_parent(
+        self,
+        parent_memory_id: int,
+        *,
+        tx: TxHandle | None = None,
+    ) -> int:
+        """Delete the atoms of one memory document (rows deleted)."""
+        ...
+
+    async def count_atoms(self, *, tx: TxHandle | None = None) -> int:
+        """Total number of atoms."""
+        ...
+
+    async def upsert_memory_source(
+        self,
+        memory_id: int,
+        source: Sequence[Mapping[str, Any]],
+        *,
+        tx: TxHandle | None = None,
+    ) -> None:
+        """Store the original messages of one memory (upsert by memory_id)."""
+        ...
+
+    async def get_memory_source(
+        self,
+        memory_id: int,
+        *,
+        tx: TxHandle | None = None,
+    ) -> list[Mapping[str, Any]] | None:
+        """Return the stored source messages of one memory, or None."""
+        ...
+
+    async def delete_memory_source(
+        self,
+        memory_id: int,
+        *,
+        tx: TxHandle | None = None,
+    ) -> int:
+        """Delete the stored source messages of one memory."""
         ...
 
     async def rebuild_fts_table(

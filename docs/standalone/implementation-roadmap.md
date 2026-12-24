@@ -118,3 +118,13 @@ M1 完成判据的补齐情况：
 W2a 实测：主分支 `tests_new` **277 passed / 2 skipped / 3 deselected**；W2 门禁脚本 **19/19 PASS**；M1 脚本 27/27、M1.5 脚本 61/61 均 PASS；独立服务覆盖率 **82%**（ADR-024 门槛 80，exit 0）。详见 `docs/standalone/w2-engine-decoupling-report.md`。
 
 **下一步**：W2b（atom / graph 存储移植与图谱路接线，补齐 `WritePort` 完整原子集）待负责人放行；远程 `origin/standalone/mcp-service` 仍停在 M0.1 的 `0edea50`，M1 / M1.5 / W2a 的提交**一律不推送**。
+
+## W2b1 批次完成状态（2026-12-24，主架构师，追加式）
+
+负责人 2026-12-24 指示「现在就开 W2b」。按 **ADR-026**，W2b 再拆为 W2b1（本批）与 W2b2（图谱侧）：上游图谱侧需移植约 3200 行且排序语义需单独设计，且上游对 atoms（失败致命）与 graph（失败仅记日志）的失败语义不同，分批才能各自被测试覆盖。
+
+W2b1 交付：atom / source 存储移植（上游 `storage/atom_store.py` + `save_memory_source`）、共享领域模型包 `livingmemory/models/**`、契约 **A6**（`DocumentStore` 新增 7 个窄方法，八端口清单不变）、`WritePort.write` 的原子集补成「documents + FTS + atoms + source」并落在**同一事务**。
+
+实测：主分支 `tests_new` **286 passed / 2 skipped / 3 deselected**；W2 门禁 **27/27**；M1 **27/27**、M1.5 **61/61**；独立覆盖率 **82%**（门槛 80，exit 0）。详见 `docs/standalone/w2b1-report.md`。
+
+**下一步**：W2b2（图谱存储 + 图谱抽取 + 图谱路 + `graph` route）待放行；远程 `origin/standalone/mcp-service` 仍为 M0.1 的 `0edea50`，不推送。

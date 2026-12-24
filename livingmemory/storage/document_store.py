@@ -54,6 +54,8 @@ from ..ports.types import (
     SchemaMigrationReport,
     StorageHealth,
 )
+from . import atom_store as _atom_store
+from . import source_store as _source_store
 from .connection import open_connection, resolve_journal_mode
 from .errors import translate_storage_error
 from .legacy_import import (
@@ -1467,6 +1469,76 @@ class SQLiteDocumentStore:
         """
         self._ensure_open()
         return await _import_legacy_rows(self, table, columns, rows, tx=tx)
+
+    # -- atoms and sources (W2b1 batch; ADR-026) ---------------------------
+    async def insert_atoms(
+        self,
+        parent_memory_id: int,
+        atoms: Sequence[Any],
+        *,
+        tx: TxHandle | None = None,
+    ) -> list[int]:
+        """Insert the memory atoms owned by one memory document (ADR-026)."""
+        self._ensure_open()
+        return await _atom_store.insert_many(
+            self, atoms, tx=tx
+        )
+
+    async def list_atoms_by_parent(
+        self,
+        parent_memory_id: int,
+        *,
+        tx: TxHandle | None = None,
+    ) -> list[Any]:
+        """Return the atoms owned by one memory document (oldest first)."""
+        self._ensure_open()
+        return await _atom_store.get_by_parent(self, parent_memory_id, tx=tx)
+
+    async def delete_atoms_by_parent(
+        self,
+        parent_memory_id: int,
+        *,
+        tx: TxHandle | None = None,
+    ) -> int:
+        """Delete the atoms of one memory document (rows deleted)."""
+        self._ensure_open()
+        return await _atom_store.delete_by_parent(self, parent_memory_id, tx=tx)
+
+    async def count_atoms(self, *, tx: TxHandle | None = None) -> int:
+        """Total number of atoms."""
+        self._ensure_open()
+        return await _atom_store.count_atoms(self, tx=tx)
+
+    async def upsert_memory_source(
+        self,
+        memory_id: int,
+        source: Sequence[Any],
+        *,
+        tx: TxHandle | None = None,
+    ) -> None:
+        """Store the original messages of one memory (upsert by memory_id)."""
+        self._ensure_open()
+        await _source_store.upsert_source(self, memory_id, source, tx=tx)
+
+    async def get_memory_source(
+        self,
+        memory_id: int,
+        *,
+        tx: TxHandle | None = None,
+    ) -> list[Any] | None:
+        """Return the stored source messages of one memory, or None."""
+        self._ensure_open()
+        return await _source_store.get_source(self, memory_id, tx=tx)
+
+    async def delete_memory_source(
+        self,
+        memory_id: int,
+        *,
+        tx: TxHandle | None = None,
+    ) -> int:
+        """Delete the stored source messages of one memory."""
+        self._ensure_open()
+        return await _source_store.delete_source(self, memory_id, tx=tx)
 
     async def rebuild_fts_table(
         self,

@@ -377,10 +377,151 @@ def check_algorithm_fidelity() -> None:
     )
 
 
+# ---------------------------------------------------------------------------
+# 5. W2b1: the write set now covers atoms and source messages
+# ---------------------------------------------------------------------------
+def check_atom_write_set() -> None:
+    """The write set must land atomically: documents + FTS + atoms + source."""
+    from livingmemory.engine.service import MemoryService
+    from livingmemory.kernel.text_processor import TextProcessor
+    from livingmemory.models.memory_atom import AtomType, compute_ttl
+    from livingmemory.ports.context import AgentIdentity, RequestContext, SpaceGrant
+    from livingmemory.ports.types import DocumentQuery, MemoryWrite
+
+    identity = AgentIdentity(
+        agent_id="agent-w2b",
+        token_id="token-w2b",
+        grants=(SpaceGrant("space-a", can_read=True, can_write=True),),
+        default_space_id="space-a",
+    )
+    ctx = RequestContext(identity=identity, request_id="req-w2b")
+
+    with tempfile.TemporaryDirectory() as tmp:
+        service = MemoryService(
+            str(Path(tmp) / "atoms.db"),
+            text_processor=TextProcessor(tokenizer="builtin"),
+        )
+        awaitable = service.initialize()
+        asyncio.run(awaitable)
+        try:
+            result = asyncio.run(
+                service.writer.write(
+                    ctx,
+                    MemoryWrite(
+                        text="南通理工学院的图书馆在永兴路211号",
+                        space_id="space-a",
+                        atoms=(
+                            {
+                                "content": "图书馆位于永兴路211号",
+                                "atom_type": "factual",
+                                "importance": 0.5,
+                            },
+                            {
+                                "content": "图书馆属于南通理工学院",
+                                "atom_type": "episodic",
+                                "importance": 0.8,
+                            },
+                        ),
+                        source={"role": "user", "content": "图书馆在永兴路"},
+                    ),
+                )
+            )
+            check(result.atoms_written == 2, "write reports the atoms it stored")
+
+            atoms = asyncio.run(service.store.list_atoms_by_parent(result.memory_id))
+            check(
+                len(atoms) == 2
+                and all(atom.parent_memory_id == result.memory_id for atom in atoms),
+                "the atoms are owned by the written memory",
+                f"atoms={len(atoms)}",
+            )
+            expected_ttl, expected_decay = compute_ttl(AtomType.FACTUAL, 0.5, 0)
+            check(
+                atoms[0].ttl_days == expected_ttl and atoms[0].decay_type == expected_decay,
+                "the atom TTL and decay type follow the upstream computation",
+                f"ttl={atoms[0].ttl_days} decay={atoms[0].decay_type}",
+            )
+            rows = asyncio.run(
+                service.store._fetchall(
+                    service.store._reader, "SELECT COUNT(*) FROM memory_atoms_fts", ()
+                )
+            )
+            check(
+                int(rows[0][0]) == 2,
+                "every atom gets one FTS row in the same transaction",
+                f"fts_rows={int(rows[0][0])}",
+            )
+            source = asyncio.run(service.store.get_memory_source(result.memory_id))
+            check(
+                source == [{"role": "user", "content": "图书馆在永兴路"}],
+                "the source record is stored and readable",
+                f"source={source}",
+            )
+
+            # fault injection: an atom failure must roll the whole write back
+            documents_before = asyncio.run(service.store.count(DocumentQuery()))
+            health_before = asyncio.run(service.store.health())
+
+            async def failing_insert(*args, **kwargs):
+                raise RuntimeError("atom insert failed")
+
+            service.store.insert_atoms = failing_insert
+            failed = False
+            try:
+                asyncio.run(
+                    service.writer.write(
+                        ctx,
+                        MemoryWrite(
+                            text="会回滚的记忆",
+                            space_id="space-a",
+                            atoms=({"content": "图书馆在永兴路"},),
+                        ),
+                    )
+                )
+            except RuntimeError:
+                failed = True
+            check(failed, "an atom failure propagates to the caller")
+            documents = asyncio.run(service.store.count(DocumentQuery()))
+            health = asyncio.run(service.store.health())
+            check(
+                documents == documents_before and health.fts_rows == health_before.fts_rows,
+                "an atom failure rolls the document and its FTS row back",
+                f"documents={documents} (before {documents_before}) "
+                f"fts_rows={health.fts_rows} (before {health_before.fts_rows})",
+            )
+        finally:
+            asyncio.run(service.close())
+
+
+def check_atom_ttl_table() -> None:
+    """The upstream TTL table must be reproduced exactly."""
+    from livingmemory.models.memory_atom import AtomType, compute_ttl
+
+    upstream_base_ttl = {
+        AtomType.EPISODIC: 7.0,
+        AtomType.PLANNED: 2.0,
+        AtomType.FACTUAL: 180.0,
+        AtomType.RELATIONAL: 90.0,
+        AtomType.PREFERENCE: 60.0,
+        AtomType.UNKNOWN: 30.0,
+    }
+    ok = True
+    details = []
+    for atom_type, base_ttl in upstream_base_ttl.items():
+        ttl, _decay = compute_ttl(atom_type, 0.5, 0)
+        # importance 0.5 -> factor 1.0, reinforcement 0 -> factor 1.0
+        if abs(ttl - base_ttl) > 1e-9:
+            ok = False
+            details.append(f"{atom_type.value}: {ttl} != {base_ttl}")
+    check(ok, "the upstream atom TTL table is reproduced", "; ".join(details))
+
+
 def main() -> int:
     check_structure()
     asyncio.run(check_closed_loop())
     check_algorithm_fidelity()
+    check_atom_write_set()
+    check_atom_ttl_table()
 
     failed = [item for item in RESULTS if not item[0]]
     print()

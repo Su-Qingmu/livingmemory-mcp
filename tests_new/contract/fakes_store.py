@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, replace
+
+from livingmemory.models.memory_atom import MemoryAtom
 from livingmemory.ports import (
     ClosedError,
     ConflictError,
@@ -129,6 +131,10 @@ class FakeDocumentStore:
         # M1.5 batch: ported runtime tables + their rebuilt FTS indexes
         self._legacy_rows: dict[str, list[dict]] = {}
         self._fts_rows: dict[str, list[tuple[int, str]]] = {}
+        # W2b1 batch (A6): atoms and source messages
+        self._atoms: dict[int, MemoryAtom] = {}
+        self._next_atom_id = 1
+        self._sources: dict[int, list[dict]] = {}
 
     # -- lifecycle ---------------------------------------------------------
     async def initialize(self) -> None:
@@ -444,6 +450,55 @@ class FakeDocumentStore:
             index.append((int(row_id), str(content)))
         self._fts_rows[fts_table] = index
         return len(index)
+
+    # -- atoms and sources (W2b1 batch; ADR-026) ---------------------------
+    async def insert_atoms(self, parent_memory_id, atoms, *, tx=None) -> list:
+        _require_open(self)
+        ids = []
+        for atom in atoms:
+            atom_id = self._next_atom_id
+            self._next_atom_id += 1
+            self._atoms[atom_id] = replace(
+                atom, atom_id=atom_id, parent_memory_id=parent_memory_id
+            )
+            ids.append(atom_id)
+        return ids
+
+    async def list_atoms_by_parent(self, parent_memory_id, *, tx=None) -> list:
+        _require_open(self)
+        return [
+            atom
+            for atom in self._atoms.values()
+            if atom.parent_memory_id == parent_memory_id
+        ]
+
+    async def delete_atoms_by_parent(self, parent_memory_id, *, tx=None) -> int:
+        _require_open(self)
+        doomed = [
+            atom_id
+            for atom_id, atom in self._atoms.items()
+            if atom.parent_memory_id == parent_memory_id
+        ]
+        for atom_id in doomed:
+            del self._atoms[atom_id]
+        return len(doomed)
+
+    async def count_atoms(self, *, tx=None) -> int:
+        _require_open(self)
+        return len(self._atoms)
+
+    async def upsert_memory_source(self, memory_id, source, *, tx=None) -> None:
+        _require_open(self)
+        self._sources[int(memory_id)] = [dict(item) for item in source]
+
+    async def get_memory_source(self, memory_id, *, tx=None):
+        _require_open(self)
+        stored = self._sources.get(int(memory_id))
+        return list(stored) if stored is not None else None
+
+    async def delete_memory_source(self, memory_id, *, tx=None) -> int:
+        _require_open(self)
+        return 1 if self._sources.pop(int(memory_id), None) is not None else 0
 
     # -- test helpers (not part of the port) --------------------------------
     def legacy_table(self, table: str) -> list:

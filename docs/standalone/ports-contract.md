@@ -204,3 +204,25 @@ DocumentStore.initialize() → DocumentStore.migrate() → VectorIndex.initializ
 3. **边界**：`session_ids` 的元素必须是非空字符串；`persona_id` 必须是非空字符串或 None；`origins` 含非法取值 → `InvalidRequestError`；`before` 必须是 (number, 非负整数) 二元组，否则 `InvalidRequestError`。
 4. **不变量**：`DocumentQuery.statuses` 的默认**记忆读取语义不变**（仍为 `("active",)`）；A5 只增加可选字段，不改变任何既有字段的默认值与含义。迁移对账仍须显式覆盖全部四种状态（A4.3 不变）。
 5. **所有权**：本次扩展由主架构师（契约独占者）实施，SQL 实现落在 `livingmemory/storage/**`；引擎层只构造 `DocumentQuery`，不写 SQL。
+
+## 13. 冻结修订 A6：W2b1 的 atom / source 端口方法（2026-12-24，ADR-026）
+
+与 §10（A1）、§11（A2/A3/A4）、§12（A5）并行生效，**不覆盖**上文。
+
+1. **`DocumentStore` 新增 7 个方法**（八端口清单不变）：
+
+| 方法 | 签名 | 语义 |
+| --- | --- | --- |
+| `insert_atoms` | `(parent_memory_id: int, atoms: Sequence[MemoryAtom], *, tx=None) -> list[int]` | 插入一条记忆的原子；存储层重算时间派生字段（created_at / last_accessed_at / ttl_days / decay_type / expires_at）；每个原子在同事务内写一行 FTS；返回新 atom id（输入顺序） |
+| `list_atoms_by_parent` | `(parent_memory_id: int, *, tx=None) -> list[MemoryAtom]` | 按 id ASC 返回该记忆的原子 |
+| `delete_atoms_by_parent` | `(parent_memory_id: int, *, tx=None) -> int` | 删除该记忆的原子及其 FTS 行，返回删除行数 |
+| `count_atoms` | `(*, tx=None) -> int` | 原子总数 |
+| `upsert_memory_source` | `(memory_id: int, source: Sequence[Mapping[str, Any]], *, tx=None) -> None` | 写入一条记忆的原文消息（按 memory_id upsert，JSON 数组） |
+| `get_memory_source` | `(memory_id: int, *, tx=None) -> list[Mapping[str, Any]] | None` | 读取原文消息；不存在返回 None |
+| `delete_memory_source` | `(memory_id: int, *, tx=None) -> int` | 删除原文消息，返回删除行数 |
+
+2. **事务规则**：与既有端口一致 —— `tx=None` 自带一个事务，`tx=<handle>` 并入调用方事务且不自行提交/回滚。
+3. **错误语义**：未知表/列 → InvalidRequestError；唯一键冲突 → ConflictError；busy/磁盘满 → TransientError；生命周期违规 → ClosedError。
+4. **原子性要求**：`WritePort.write` 的写入集合为 documents + FTS + atoms + source，**同一事务**：任一环节失败 → 全部回滚（§5）。上游在 atom 失败时会留下已提交文档，本服务不复制该行为（ADR-026）。
+5. **所有权**：契约由主架构师独占；实现落在 `livingmemory/storage/{atom_store,source_store}.py`，`DocumentStore` 仅做委托；引擎层只调用端口方法，不出现 SQL。
+6. **与 A5 的关系**：`DocumentQuery` 的过滤字段不适用于原子检索（原子检索属 W2b2），本批只用 `parent_memory_id` 精确取原子。

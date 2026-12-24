@@ -58,6 +58,31 @@ def _encode_cursor(created_at: float, memory_id: int) -> str:
     return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
 
 
+def _atom_to_dict(atom: Any) -> dict[str, Any]:
+    """Public shape of one memory atom (upstream MemoryAtom field names)."""
+    return {
+        "atom_id": atom.atom_id,
+        "parent_memory_id": atom.parent_memory_id,
+        "atom_type": getattr(atom.atom_type, "value", str(atom.atom_type)),
+        "content": atom.content,
+        "entities": list(atom.entities),
+        "importance": atom.importance,
+        "confidence": atom.confidence,
+        "created_at": atom.created_at,
+        "last_accessed_at": atom.last_accessed_at,
+        "last_reinforced_at": atom.last_reinforced_at,
+        "event_time": atom.event_time,
+        "ttl_days": atom.ttl_days,
+        "expires_at": atom.expires_at,
+        "status": getattr(atom.status, "value", str(atom.status)),
+        "reinforcement_count": atom.reinforcement_count,
+        "decay_type": getattr(atom.decay_type, "value", str(atom.decay_type)),
+        "session_id": atom.session_id,
+        "persona_id": atom.persona_id,
+        "metadata": dict(atom.metadata or {}),
+    }
+
+
 def _decode_cursor(cursor: str) -> tuple[float, int]:
     try:
         padded = cursor + "=" * (-len(cursor) % 4)
@@ -304,6 +329,14 @@ class MemorySearch:
         if doc.session_id is not None:
             metadata.setdefault("session_id", doc.session_id)
         metadata.setdefault("status", doc.status)
+        atoms_out: tuple[dict[str, Any], ...] = ()
+        if include_atoms:
+            atoms = await self.store.list_atoms_by_parent(memory_id)
+            atoms_out = tuple(_atom_to_dict(item) for item in atoms)
+        source_out: tuple[dict[str, Any], ...] = ()
+        if include_source:
+            stored = await self.store.get_memory_source(memory_id)
+            source_out = tuple(stored or ())
         return MemoryDetail(
             memory_id=memory_id,
             text=doc.text,
@@ -323,8 +356,8 @@ class MemorySearch:
             confidence=doc.confidence,
             doc_id=doc.doc_id,
             metadata=metadata,
-            atoms=tuple(metadata.get("atoms", ()) or ()) if include_atoms else (),
-            source=tuple(metadata.get("source", ()) or ()) if include_source else (),
+            atoms=atoms_out,
+            source=source_out,
         )
 
     async def list(

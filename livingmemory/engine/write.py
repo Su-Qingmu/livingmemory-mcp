@@ -28,9 +28,11 @@ import hashlib
 import json
 import time
 import uuid
+from dataclasses import replace
 from typing import Any, Sequence
 
 from livingmemory.logging import logger
+from livingmemory.models.memory_atom import AtomType, MemoryAtom
 from livingmemory.ports.context import RequestContext, TxHandle
 from livingmemory.ports.errors import (
     ConflictError,
@@ -128,7 +130,11 @@ class MemoryWriter:
         idempotency_key: str | None = None,
         tx: TxHandle | None = None,
     ) -> WriteResult:
-        """Create one memory (documents + FTS row in one transaction)."""
+        """Create one memory.
+
+        The write set is documents row + FTS row + atoms + source record; all
+        of it lands in ONE transaction (W2b1, ADR-026).
+        """
         if not isinstance(atom.text, str) or not atom.text.strip():
             raise InvalidRequestError("memory text must be a non-empty string")
         space_id = ctx.resolve_write_space(atom.space_id)
@@ -192,18 +198,79 @@ class MemoryWriter:
             confidence=atom.confidence,
             metadata=metadata,
         )
+        if tx is None:
+            # One transaction for the whole write set: documents row + FTS row
+            # + atoms + source record either all commit or all roll back
+            # (ports-contract section 5).
+            async with self.store.transaction() as handle:
+                result = await self._write_set(ctx, atom, doc, handle)
+            vector_indexed = await self._index_vector(
+                result.memory_id, doc.text, enabled=bool(atom.index_vector)
+            )
+            return replace(result, vector_indexed=vector_indexed)
+        # The caller owns the transaction: the vector step is skipped and the
+        # caller must re-index afterwards (ports-contract section 5).
+        return await self._write_set(ctx, atom, doc, tx)
+
+    async def _write_set(
+        self,
+        ctx: RequestContext,
+        atom: MemoryWrite,
+        doc: MemoryDoc,
+        tx: TxHandle,
+    ) -> WriteResult:
+        """Write the document row, its FTS row, the atoms and the source record."""
         memory_id = await self.store.upsert(doc, tx=tx)
-        vector_indexed = await self._index_vector(
-            memory_id, doc.text, enabled=bool(atom.index_vector) and tx is None
-        )
+        atoms_written = 0
+        prepared = self._prepare_atoms(atom, doc)
+        if prepared:
+            for item in prepared:
+                item.parent_memory_id = memory_id
+            written = await self.store.insert_atoms(memory_id, prepared, tx=tx)
+            atoms_written = len(written)
+        if atom.source:
+            await self.store.upsert_memory_source(memory_id, [atom.source], tx=tx)
         return WriteResult(
             memory_id=memory_id,
-            doc_id=doc_id,
+            doc_id=doc.doc_id,
             action="created",
-            vector_indexed=vector_indexed,
-            atoms_written=0,
+            vector_indexed=False,
+            atoms_written=atoms_written,
             graph_entries=0,
         )
+
+    @staticmethod
+    def _prepare_atoms(atom: MemoryWrite, doc: MemoryDoc) -> list[MemoryAtom]:
+        """Build the atom objects of one write (upstream MemoryAtom shape).
+
+        Upstream also derives atoms from the reflection payload
+        (`summary_schema_version == "v2"`) via `classify_atoms`; the
+        standalone service only writes the atoms the caller hands over
+        (the frozen `MemoryWrite.atoms` DTO), so no extraction runs here.
+        """
+        prepared: list[MemoryAtom] = []
+        for item in atom.atoms:
+            data = dict(item)
+            raw_type = str(data.get("atom_type", AtomType.UNKNOWN.value))
+            try:
+                atom_type = AtomType(raw_type)
+            except ValueError:
+                atom_type = AtomType.UNKNOWN
+            prepared.append(
+                MemoryAtom(
+                    parent_memory_id=0,
+                    atom_type=atom_type,
+                    content=str(data.get("content", "")),
+                    entities=list(data.get("entities", []) or []),
+                    importance=float(data.get("importance", doc.importance)),
+                    confidence=float(data.get("confidence", 0.7)),
+                    event_time=data.get("event_time"),
+                    session_id=data.get("session_id") or doc.session_id,
+                    persona_id=data.get("persona_id") or doc.persona_id,
+                    metadata=dict(data.get("metadata", {}) or {}),
+                )
+            )
+        return prepared
 
     async def update(
         self,
@@ -345,5 +412,8 @@ class MemoryWriter:
                 continue
             ctx.check_write(doc.space_id or "")
             await self.store.delete(memory_id, hard=False, tx=tx)
+            # upstream deletes the owned atoms together with the memory
+            await self.store.delete_atoms_by_parent(memory_id, tx=tx)
+            await self.store.delete_memory_source(memory_id, tx=tx)
             changed += 1
         return changed

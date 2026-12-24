@@ -179,6 +179,14 @@ def test_port_method_signatures_match_the_freeze():
             "delete_vector_generation": (("generation",), {}, {"tx": None}, "bool"),
             "import_legacy_rows": (("table", "columns", "rows"), {}, {"tx": None}, "int"),
             "rebuild_fts_table": (("fts_table",), {}, {"batch_size": 2000, "tx": None}, "int"),
+            # A6 (W2b1, ADR-026): atoms and source messages
+            "insert_atoms": (("parent_memory_id", "atoms"), {}, {"tx": None}, "list[int]"),
+            "list_atoms_by_parent": (("parent_memory_id",), {}, {"tx": None}, "list[MemoryAtom]"),
+            "delete_atoms_by_parent": (("parent_memory_id",), {}, {"tx": None}, "int"),
+            "count_atoms": ((), {}, {"tx": None}, "int"),
+            "upsert_memory_source": (("memory_id", "source"), {}, {"tx": None}, "None"),
+            "get_memory_source": (("memory_id",), {}, {"tx": None}, "list[Mapping[str, Any]] | None"),
+            "delete_memory_source": (("memory_id",), {}, {"tx": None}, "int"),
         },
         VectorIndex: {
             "initialize": ((), {}, {}, "None"),

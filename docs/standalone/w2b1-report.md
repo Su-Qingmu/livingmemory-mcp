@@ -127,3 +127,15 @@ ADR-025 把 W2 切成 W2a / W2b / W2c。开工前实测上游图谱侧的真实�
 
 - **W2b2**：graph 存储移植（1886 行）+ 图谱抽取（纯规则，已确认不依赖 LLM）+ 图谱检索路 + `graph` route 接线；届时 `WritePort` 的原子集再补上 graph entries（上游语义：graph 索引失败只记日志、不回滚）。
 - 远程仍为 M0.1 的 `0edea50`，本批提交**不推送**。
+
+## 9. 上游回归证据（零退化）
+
+在 AstrBot CI 布局副本中同步本批的 13 个文件后，按上游 CI 同款命令复跑：
+
+| 项 | M1/M1.5/W2a 基线 | W2b1 后实测 | 判定 |
+| --- | --- | --- | --- |
+| 上游测试 | 1 failed / 1762 passed / 2 deselected | **1 failed / 1762 passed / 2 deselected**（186.83s） | 逐项一致 |
+| 唯一失败项 | `tests/test_dashboard_assets.py::test_dashboard_build_outputs_are_current` | **同一项**（Node 24 资产构建，与本批无关） | 非本批引入 |
+| 插件覆盖率门禁 | `coverage report --fail-under=84` exit 0 | **exit 0** | 零退化 |
+| 独立包是否被计入插件覆盖率 | 否 | **否**（`livingmemory/**` 含 `engine/`、`models/`、`storage/` 均被 `.coveragerc` 的 `livingmemory/*` omit 排除，覆盖率报告里不出现） | 收集面恒定 |
+| 上游插件代码 | 零改动 | **零改动**（copy-on-extract） | 不变 |

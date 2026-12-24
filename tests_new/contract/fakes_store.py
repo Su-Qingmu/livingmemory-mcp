@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, replace
+from typing import Any
 
 from livingmemory.models.memory_atom import MemoryAtom
 from livingmemory.ports import (
@@ -135,6 +136,11 @@ class FakeDocumentStore:
         self._atoms: dict[int, MemoryAtom] = {}
         self._next_atom_id = 1
         self._sources: dict[int, list[dict]] = {}
+        # W2b2 batch (A7): graph artifacts
+        self._graph_nodes: dict[str, Any] = {}
+        self._graph_node_ids: dict[str, int] = {}
+        self._graph_edges: dict[str, Any] = {}
+        self._graph_entries: dict[int, dict[str, Any]] = {}
 
     # -- lifecycle ---------------------------------------------------------
     async def initialize(self) -> None:
@@ -499,6 +505,121 @@ class FakeDocumentStore:
     async def delete_memory_source(self, memory_id, *, tx=None) -> int:
         _require_open(self)
         return 1 if self._sources.pop(int(memory_id), None) is not None else 0
+
+    # -- graph artifacts (W2b2 batch; ADR-027) ---------------------------
+    async def store_graph_structure(self, nodes, edges, entries, *, tx=None) -> list:
+        """Store one memory's graph structure (fake)."""
+        _require_open(self)
+        entry_ids = []
+        for node in nodes:
+            if node.node_key not in self._graph_nodes:
+                self._graph_node_ids[node.node_key] = len(self._graph_node_ids) + 1
+            self._graph_nodes[node.node_key] = node
+        for edge in edges:
+            self._graph_edges[edge.edge_key] = edge
+        for entry in entries:
+            entry_id = len(self._graph_entries) + 1
+            self._graph_entries[entry_id] = {
+                "entry_key": entry.entry_key,
+                "source_memory_id": entry.source_memory_id,
+                "session_id": entry.session_id,
+                "persona_id": entry.persona_id,
+                "entry_type": entry.entry_type,
+                "relation_type": entry.relation_type,
+                "content": entry.content,
+                "metadata": dict(entry.metadata or {}),
+                "node_keys": list(entry.node_keys),
+            }
+            entry_ids.append(entry_id)
+        return entry_ids
+
+    async def delete_graph_for_memory(self, source_memory_id, *, tx=None) -> int:
+        _require_open(self)
+        doomed = [
+            entry_id
+            for entry_id, row in self._graph_entries.items()
+            if row["source_memory_id"] == int(source_memory_id)
+        ]
+        for entry_id in doomed:
+            del self._graph_entries[entry_id]
+        return len(doomed)
+
+    async def search_graph_entries(self, fts_query, *, limit=10, space_ids=None, persona_id=None, tx=None) -> list:
+        _require_open(self)
+        terms = [t for t in str(fts_query).replace(" OR ", " ").split() if t]
+        hits = []
+        for entry_id, row in sorted(self._graph_entries.items()):
+            if space_ids is not None and row["session_id"] not in space_ids:
+                continue
+            if persona_id is not None and row["persona_id"] != persona_id:
+                continue
+            if any(term.lower() in str(row["content"]).lower() for term in terms):
+                hits.append({
+                    "entry_id": entry_id,
+                    "source_memory_id": row["source_memory_id"],
+                    "content": row["content"],
+                    "metadata": dict(row["metadata"]),
+                    "entry_type": row["entry_type"],
+                    "relation_type": row["relation_type"],
+                    "score": 1.0,
+                })
+            if len(hits) >= limit:
+                break
+        return hits
+
+    async def search_graph_node_ids(self, tokens, *, limit=20, tx=None) -> list:
+        _require_open(self)
+        wanted = [str(token) for token in tokens if str(token)]
+        ids = []
+        for node_key, node in sorted(self._graph_nodes.items()):
+            if any(token in node.canonical_value for token in wanted):
+                ids.append(self._graph_node_ids[node_key])
+            if len(ids) >= limit:
+                break
+        return ids
+
+    async def list_graph_entries_for_nodes(self, node_ids, *, limit=20, space_ids=None, persona_id=None, tx=None) -> list:
+        _require_open(self)
+        wanted_ids = {int(node_id) for node_id in node_ids}
+        wanted_keys = {
+            key
+            for key, node_id in self._graph_node_ids.items()
+            if node_id in wanted_ids
+        }
+        hits = []
+        for entry_id, row in sorted(self._graph_entries.items()):
+            if not wanted_keys.intersection(row["node_keys"]):
+                continue
+            if space_ids is not None and row["session_id"] not in space_ids:
+                continue
+            if persona_id is not None and row["persona_id"] != persona_id:
+                continue
+            hits.append({
+                "entry_id": entry_id,
+                "source_memory_id": row["source_memory_id"],
+                "content": row["content"],
+                "metadata": dict(row["metadata"]),
+                "entry_type": row["entry_type"],
+                "relation_type": row["relation_type"],
+                "score": 1.0,
+                "hit_count": 1,
+                "hub_penalty": 1.0,
+            })
+            if len(hits) >= limit:
+                break
+        return hits
+
+    async def list_graph_neighbor_node_ids(self, node_ids, *, limit=20, tx=None) -> list:
+        _require_open(self)
+        return [int(node_id) for node_id in node_ids][:limit]
+
+    async def graph_stats(self, *, tx=None) -> dict:
+        _require_open(self)
+        return {
+            "graph_nodes": len(self._graph_nodes),
+            "graph_edges": len(self._graph_edges),
+            "graph_entries": len(self._graph_entries),
+        }
 
     # -- test helpers (not part of the port) --------------------------------
     def legacy_table(self, table: str) -> list:

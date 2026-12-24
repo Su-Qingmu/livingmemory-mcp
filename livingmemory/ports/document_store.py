@@ -62,6 +62,7 @@ from typing import (
     runtime_checkable,
 )
 
+from livingmemory.models.graph_models import GraphEdge, GraphEntry, GraphNode
 from livingmemory.models.memory_atom import MemoryAtom
 
 from .context import TxHandle
@@ -385,4 +386,87 @@ class DocumentStore(Protocol):
           matching the tokenize='unicode61' DDL in the frozen schema.
         * Batched and resumable: re-running must not duplicate rows.
         """
+        ...
+
+    # -- graph artifacts (W2b2 batch; ADR-027) -----------------------------
+    # The graph tables (graph_nodes / graph_edges / graph_entries /
+    # graph_entry_nodes) live in the storage layer like every other business
+    # table; the engine reaches them through these narrow port methods.
+    async def store_graph_structure(
+        self,
+        nodes: Sequence[GraphNode],
+        edges: Sequence[GraphEdge],
+        entries: Sequence[GraphEntry],
+        *,
+        tx: TxHandle | None = None,
+    ) -> list[int]:
+        """Write one memory's graph nodes, edges and entries.
+
+        * Every entry gets its FTS row in the same transaction.
+        * The entry scope column carries the standalone space_id
+          (ADR-027 section 3).
+        * Returns the new entry ids.
+        """
+        ...
+
+    async def delete_graph_for_memory(
+        self,
+        source_memory_id: int,
+        *,
+        tx: TxHandle | None = None,
+    ) -> int:
+        """Delete the graph artifacts of one memory (entries deleted)."""
+        ...
+
+    async def search_graph_entries(
+        self,
+        fts_query: str,
+        *,
+        limit: int = 10,
+        space_ids: Sequence[str] | None = None,
+        persona_id: str | None = None,
+        tx: TxHandle | None = None,
+    ) -> list[dict[str, Any]]:
+        """Search the graph entry FTS index.
+
+        The scope filter is applied in SQL before LIMIT so other spaces
+        cannot crowd out the candidates.  `fts_query` is already tokenised by
+        the retrieval layer; this port does not tokenise.
+        """
+        ...
+
+    async def search_graph_node_ids(
+        self,
+        tokens: Sequence[str],
+        *,
+        limit: int = 20,
+        tx: TxHandle | None = None,
+    ) -> list[int]:
+        """Node ids whose canonical value matches one of the tokens."""
+        ...
+
+    async def list_graph_entries_for_nodes(
+        self,
+        node_ids: Sequence[int],
+        *,
+        limit: int = 20,
+        space_ids: Sequence[str] | None = None,
+        persona_id: str | None = None,
+        tx: TxHandle | None = None,
+    ) -> list[dict[str, Any]]:
+        """Entries linked to the given nodes (one hop expansion)."""
+        ...
+
+    async def list_graph_neighbor_node_ids(
+        self,
+        node_ids: Sequence[int],
+        *,
+        limit: int = 20,
+        tx: TxHandle | None = None,
+    ) -> list[int]:
+        """Nodes adjacent to the given nodes through active edges."""
+        ...
+
+    async def graph_stats(self, *, tx: TxHandle | None = None) -> dict[str, int]:
+        """Counts of graph nodes / edges / entries."""
         ...

@@ -1,0 +1,942 @@
+"""Graph-memory storage - upstream storage/graph_store*.py re-homed (W2b2).
+
+Port of the upstream graph persistence surface (ADR-027).  The upstream
+GraphStore was a class with three mixins (write / read / snapshot) opening its
+own aiosqlite connection per call.  The standalone service keeps the same
+method semantics but follows the repository storage convention established in
+W2b1 (ADR-026): module level functions that take the DocumentStore
+implementation, use its single writer connection / reader connection and
+join the caller's transaction when a tx handle is supplied.
+
+Host seams replaced
+-------------------
+* ``aiosqlite`` / ``open_connection`` -> the frozen DocumentStore port.  The
+  engine layer must not touch SQLite (ADR-022 gate 2); all graph SQL stays
+  in ``livingmemory/storage/**``.
+* ``from astrbot.api import logger`` -> ``livingmemory.logging.logger``.
+* ``core.memory_scope.memory_scope_sql`` -> :func:`_scope_clause` below.  The
+  upstream helper had the same three shapes (no filter / equality / IN) and
+  is reproduced verbatim in behaviour.
+* ``core.memory_scope.adapter_sql`` -> dropped.  The standalone service has
+  no adapter dimension, and upstream returns the constant predicate "1" when
+  no adapter context is set (ADR-025 scope mapping).
+* the upstream ``DOCUMENT_STATUS_EXPRESSION`` (a JSON expression over
+  ``documents.metadata``) -> the frozen ``documents.status`` column.  Both
+  select the same rows for rows written by this service.
+* the upstream node FTS accelerators (the trigram ``graph_nodes`` FTS and the
+  CJK bigram FTS) -> dropped.  Both upstream branches boil down to the same
+  predicate (``canonical_value LIKE '%token%'``); the indexes are accelerators
+  only, and the trigram one is capability-gated upstream (it already falls
+  back to LIKE when the tokenizer is missing).  See ADR-027 section 4.
+* the upstream ``RETURNING id`` upserts -> SELECT-then-INSERT/UPDATE, so the
+  module does not depend on SQLite >= 3.35 RETURNING support.
+
+Scope mapping (ADR-027 section 3): ``graph_entries.session_id`` carries the
+standalone ``space_id``.  The upstream column held the unified message
+origin, which was the upstream scope; ADR-025 maps that concept onto space.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import math
+from datetime import datetime, timezone
+from typing import Any, Sequence
+
+from livingmemory.logging import logger
+from livingmemory.models.graph_models import GraphEdge, GraphEntry, GraphNode
+from livingmemory.models.json_utils import safe_json_dict
+
+# Upstream batch sizes (storage/graph_store.py).
+_SQLITE_BATCH_SIZE = 500
+_NODE_TOKEN_QUERY_BATCH_SIZE = 200
+
+# Upstream expansion over-fetch (storage/graph_store_read.py): candidates are
+# taken 3x over the limit and then re-ranked by the hub penalty, so low
+# degree neighbours still reach the final cut.
+_EXPANSION_OVERFETCH = 3
+
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _to_json(payload: dict[str, Any] | None) -> str:
+    return json.dumps(payload or {}, ensure_ascii=False)
+
+
+def _chunked(items: list[int], size: int) -> list[list[int]]:
+    return [items[index : index + size] for index in range(0, len(items), size)]
+
+
+@contextlib.asynccontextmanager
+async def _write_scope(store: Any, tx: Any):
+    """Writer connection for one write: own transaction (tx=None) or the
+    caller's transaction (tx=<handle>), which is never committed here."""
+    if tx is None:
+        async with store._atomic_write() as conn:
+            yield conn
+    else:
+        store._validate_tx(tx)
+        yield store._writer
+
+
+def _read_conn(store: Any, tx: Any) -> Any:
+    """Reader connection, or the writer when the caller owns a transaction."""
+    if tx is None:
+        store._ensure_open()
+        return store._reader
+    store._validate_tx(tx)
+    return store._writer
+
+
+async def _insert(store: Any, conn: Any, sql: str, params: Sequence[Any]) -> int:
+    """INSERT one row and return its rowid."""
+    cursor = await store._execute(conn, sql, params)
+    try:
+        rowid = cursor.lastrowid
+    finally:
+        with contextlib.suppress(Exception):
+            await cursor.close()
+    return int(rowid or 0)
+
+
+def _scope_clause(column: str, space_ids: Sequence[str] | None) -> tuple[str, list[Any]]:
+    """Scope predicate for the graph entry scope column.
+
+    Mirrors the upstream ``memory_scope_sql`` semantics exactly: no scope
+    filter produces no predicate, one scope produces equality, several scopes
+    produce an IN list.
+    """
+    if not space_ids:
+        return "", []
+    values = [str(value) for value in space_ids if str(value)]
+    if not values:
+        return "", []
+    if len(values) == 1:
+        return f"{column} = ?", values
+    placeholders = ",".join("?" for _ in values)
+    return f"{column} IN ({placeholders})", values
+
+
+async def _documents_table_exists(store: Any, conn: Any) -> bool:
+    """Whether the shared database carries the documents table."""
+    row = await store._fetchone(
+        conn,
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'documents' LIMIT 1",
+        (),
+    )
+    return row is not None
+
+
+async def _archived_memory_exclusion(store: Any, conn: Any, column: str) -> str | None:
+    """Exclude entries whose source memory is not active.
+
+    Entries without a source row are retained (the NOT IN sub-select only
+    matches existing documents), exactly like upstream.
+    """
+    if not await _documents_table_exists(store, conn):
+        return None
+    return f"{column} NOT IN (SELECT id FROM documents WHERE status <> 'active')"
+
+
+# A node is only a valid expansion source when none of its linked entries
+# points at a non-active memory.  The upstream statement picks between two
+# equivalent formulations depending on the archive size and the link count;
+# both implement the same predicate, so the standalone service keeps the
+# single readable form (same rows, same order).
+_NODE_ARCHIVE_FILTER_SQL = """
+    AND NOT EXISTS (
+        SELECT 1 FROM graph_entry_nodes gen
+        JOIN graph_entries ge ON ge.id = gen.entry_id
+        WHERE gen.node_id = graph_nodes.id
+          AND ge.source_memory_id IN (
+              SELECT id FROM documents WHERE status <> 'active'
+          )
+    )
+"""
+
+
+# ---------------------------------------------------------------------------
+# write side (upstream storage/graph_store_write.py)
+# ---------------------------------------------------------------------------
+async def _upsert_node(store: Any, conn: Any, node: GraphNode, now: str) -> int:
+    """Insert or update one graph node and return its identifier."""
+    row = await store._fetchone(
+        conn, "SELECT id FROM graph_nodes WHERE node_key = ?", (node.node_key,)
+    )
+    if row is not None:
+        node_id = int(row[0])
+        await store._execute(
+            conn,
+            """
+            UPDATE graph_nodes
+            SET node_value = ?, metadata = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (node.value, _to_json(node.metadata), now, node_id),
+        )
+        return node_id
+    return await _insert(
+        store,
+        conn,
+        """
+        INSERT INTO graph_nodes(
+            node_key, node_type, node_value, canonical_value,
+            metadata, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            node.node_key,
+            node.node_type,
+            node.value,
+            node.canonical_value,
+            _to_json(node.metadata),
+            now,
+            now,
+        ),
+    )
+
+
+async def _add_edge(
+    store: Any,
+    conn: Any,
+    edge: GraphEdge,
+    source_node_id: int,
+    target_node_id: int,
+    now: str,
+) -> int:
+    """Insert or update an edge owned by one source memory."""
+    row = await store._fetchone(
+        conn, "SELECT id FROM graph_edges WHERE edge_key = ?", (edge.edge_key,)
+    )
+    if row is not None:
+        edge_id = int(row[0])
+        await store._execute(
+            conn,
+            """
+            UPDATE graph_edges
+            SET weight = ?, confidence = ?, status = ?, metadata = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                edge.weight,
+                edge.confidence,
+                edge.status,
+                _to_json(edge.metadata),
+                now,
+                edge_id,
+            ),
+        )
+        return edge_id
+    return await _insert(
+        store,
+        conn,
+        """
+        INSERT INTO graph_edges(
+            edge_key, source_node_id, target_node_id, relation_type,
+            source_memory_id, weight, confidence, status,
+            metadata, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            edge.edge_key,
+            source_node_id,
+            target_node_id,
+            edge.relation_type,
+            edge.source_memory_id,
+            edge.weight,
+            edge.confidence,
+            edge.status,
+            _to_json(edge.metadata),
+            now,
+            now,
+        ),
+    )
+
+
+async def _add_entry(
+    store: Any,
+    conn: Any,
+    entry: GraphEntry,
+    node_key_to_id: dict[str, int],
+    edge_id: int | None,
+    now: str,
+    fts_content: str,
+) -> int:
+    """Insert or update one searchable graph entry and its FTS row."""
+    row = await store._fetchone(
+        conn, "SELECT id FROM graph_entries WHERE entry_key = ?", (entry.entry_key,)
+    )
+    if row is not None:
+        entry_id = int(row[0])
+        await store._execute(
+            conn,
+            """
+            UPDATE graph_entries
+            SET session_id = ?, persona_id = ?, entry_type = ?, relation_type = ?,
+                content = ?, metadata = ?, edge_id = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (
+                entry.session_id,
+                entry.persona_id,
+                entry.entry_type,
+                entry.relation_type,
+                entry.content,
+                _to_json(entry.metadata),
+                edge_id,
+                now,
+                entry_id,
+            ),
+        )
+        await store._execute(
+            conn,
+            "DELETE FROM livingmemory_graph_entries_fts WHERE entry_id = ?",
+            (entry_id,),
+        )
+        await store._execute(
+            conn, "DELETE FROM graph_entry_nodes WHERE entry_id = ?", (entry_id,)
+        )
+    else:
+        entry_id = await _insert(
+            store,
+            conn,
+            """
+            INSERT INTO graph_entries(
+                entry_key, source_memory_id, session_id, persona_id,
+                entry_type, relation_type, content, metadata,
+                edge_id, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                entry.entry_key,
+                entry.source_memory_id,
+                entry.session_id,
+                entry.persona_id,
+                entry.entry_type,
+                entry.relation_type,
+                entry.content,
+                _to_json(entry.metadata),
+                edge_id,
+                now,
+                now,
+            ),
+        )
+
+    await store._execute(
+        conn,
+        "INSERT INTO livingmemory_graph_entries_fts(entry_id, content) VALUES (?, ?)",
+        (entry_id, fts_content),
+    )
+    for node_key in entry.node_keys:
+        node_id = node_key_to_id.get(node_key)
+        if node_id is None:
+            continue
+        await store._execute(
+            conn,
+            "INSERT OR IGNORE INTO graph_entry_nodes(entry_id, node_id) VALUES (?, ?)",
+            (entry_id, node_id),
+        )
+    return entry_id
+
+
+async def store_graph_structure(
+    store: Any,
+    nodes: Sequence[GraphNode],
+    edges: Sequence[GraphEdge],
+    entries: Sequence[GraphEntry],
+    *,
+    tx: Any = None,
+) -> list[int]:
+    """Write one memory's nodes, edges and entries in a single transaction.
+
+    The FTS payload uses the kernel preprocessing (jieba tokens + CJK
+    bigrams), the same index/query convention the documents and atoms FTS
+    indexes use (ADR-026 section 3).  Returns the new entry ids.
+    """
+    if not nodes and not edges and not entries:
+        return []
+    contents = [entry.content for entry in entries]
+    processed: list[str] = []
+    if contents:
+        processed = await asyncio.to_thread(
+            lambda: [store._preprocess(text) for text in contents]
+        )
+
+    async with _write_scope(store, tx) as conn:
+        now = _now_iso()
+        node_key_to_id: dict[str, int] = {}
+        edge_key_to_id: dict[str, int] = {}
+        entry_ids: list[int] = []
+
+        for node in nodes:
+            node_key_to_id[node.node_key] = await _upsert_node(store, conn, node, now)
+
+        for edge in edges:
+            source_node_id = node_key_to_id.get(edge.source_key)
+            target_node_id = node_key_to_id.get(edge.target_key)
+            if source_node_id is None or target_node_id is None:
+                continue
+            edge_key_to_id[edge.edge_key] = await _add_edge(
+                store, conn, edge, source_node_id, target_node_id, now
+            )
+
+        for entry, fts_content in zip(entries, processed):
+            edge_id = None
+            if entry.relation_type and len(entry.node_keys) >= 2:
+                edge_key = (
+                    f"{entry.node_keys[0]}|{entry.relation_type}|"
+                    f"{entry.node_keys[1]}|{entry.source_memory_id}"
+                )
+                edge_id = edge_key_to_id.get(edge_key)
+            entry_ids.append(
+                await _add_entry(
+                    store, conn, entry, node_key_to_id, edge_id, now, fts_content
+                )
+            )
+    return entry_ids
+
+
+async def _preserve_shared_edges(
+    store: Any, conn: Any, source_memory_ids: Sequence[int]
+) -> None:
+    """Give legacy entries their own edge before the old edge can cascade."""
+    if not source_memory_ids:
+        return
+    placeholders = ",".join("?" for _ in source_memory_ids)
+    rows = await store._fetchall(
+        conn,
+        f"""
+        SELECT edge.id, entry.source_memory_id, source.node_key, target.node_key,
+               edge.relation_type, edge.source_node_id, edge.target_node_id,
+               entry.metadata
+        FROM graph_edges AS edge
+        JOIN graph_entries AS entry ON entry.edge_id = edge.id
+        JOIN graph_nodes AS source ON source.id = edge.source_node_id
+        JOIN graph_nodes AS target ON target.id = edge.target_node_id
+        WHERE edge.source_memory_id IN ({placeholders})
+        ORDER BY entry.id
+        """,
+        source_memory_ids,
+    )
+
+    moved: set[tuple[int, int]] = set()
+    for (
+        old_edge_id,
+        owner_id,
+        source_key,
+        target_key,
+        relation_type,
+        source_node_id,
+        target_node_id,
+        raw_metadata,
+    ) in rows:
+        if (old_edge_id, owner_id) in moved:
+            continue
+        moved.add((old_edge_id, owner_id))
+
+        # Older edges contain aggregated weights and the original owner's
+        # payload. Reconstruct evidence only from the surviving entry.
+        metadata = safe_json_dict(raw_metadata)
+        confidence = metadata.get("graph_confidence")
+        summary = metadata.get("canonical_summary")
+        edge = GraphEdge(
+            source_key=source_key,
+            target_key=target_key,
+            relation_type=relation_type,
+            source_memory_id=owner_id,
+            confidence=(
+                confidence
+                if isinstance(confidence, (int, float)) and 0 <= confidence <= 1
+                else 0.8
+            ),
+            metadata={"summary": summary} if isinstance(summary, str) else {},
+        )
+        existing = await store._fetchone(
+            conn, "SELECT id FROM graph_edges WHERE edge_key = ?", (edge.edge_key,)
+        )
+        new_edge_id = (
+            int(existing[0])
+            if existing is not None
+            else await _add_edge(
+                store, conn, edge, source_node_id, target_node_id, _now_iso()
+            )
+        )
+        await store._execute(
+            conn,
+            """
+            UPDATE graph_entries SET edge_id = ?
+            WHERE edge_id = ? AND source_memory_id = ?
+            """,
+            (new_edge_id, old_edge_id, owner_id),
+        )
+
+
+async def _memory_node_ids(
+    store: Any, conn: Any, source_memory_id: int, entry_ids: Sequence[int]
+) -> set[int]:
+    """Collect nodes referenced by one memory's entries and edges."""
+    node_ids = await _entry_node_ids(store, conn, entry_ids)
+    rows = await store._fetchall(
+        conn,
+        "SELECT source_node_id, target_node_id FROM graph_edges WHERE source_memory_id = ?",
+        (source_memory_id,),
+    )
+    for source_node_id, target_node_id in rows:
+        node_ids.add(int(source_node_id))
+        node_ids.add(int(target_node_id))
+    return node_ids
+
+
+async def _entry_node_ids(
+    store: Any, conn: Any, entry_ids: Sequence[int]
+) -> set[int]:
+    """Collect node ids linked to the given entries."""
+    node_ids: set[int] = set()
+    for entry_batch in _chunked(list(entry_ids), _SQLITE_BATCH_SIZE):
+        placeholders = ",".join("?" for _ in entry_batch)
+        rows = await store._fetchall(
+            conn,
+            f"SELECT DISTINCT node_id FROM graph_entry_nodes "
+            f"WHERE entry_id IN ({placeholders})",
+            entry_batch,
+        )
+        node_ids.update(int(row[0]) for row in rows)
+    return node_ids
+
+
+async def _delete_orphan_nodes(
+    store: Any, conn: Any, node_ids: set[int]
+) -> None:
+    """Delete the given nodes only when no edge or entry references them."""
+    for batch in _chunked(sorted(node_ids), _SQLITE_BATCH_SIZE):
+        placeholders = ",".join("?" for _ in batch)
+        cursor = await store._execute(
+            conn,
+            f"""
+            SELECT id FROM graph_nodes
+            WHERE id IN ({placeholders})
+              AND NOT EXISTS (
+                  SELECT 1 FROM graph_edges WHERE source_node_id = graph_nodes.id
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM graph_edges WHERE target_node_id = graph_nodes.id
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM graph_entry_nodes WHERE node_id = graph_nodes.id
+              )
+            """,
+            batch,
+        )
+        try:
+            orphan_rows = await cursor.fetchall()
+        finally:
+            with contextlib.suppress(Exception):
+                await cursor.close()
+        orphan_ids = [int(row[0]) for row in orphan_rows]
+        if not orphan_ids:
+            continue
+        orphan_placeholders = ",".join("?" for _ in orphan_ids)
+        await store._execute(
+            conn,
+            f"DELETE FROM graph_nodes WHERE id IN ({orphan_placeholders})",
+            orphan_ids,
+        )
+
+
+async def _delete_memory_rows(
+    store: Any, conn: Any, source_memory_id: int
+) -> tuple[list[int], set[int]]:
+    """Delete one memory's entries/edges without committing or pruning nodes."""
+    rows = await store._fetchall(
+        conn,
+        "SELECT id FROM graph_entries WHERE source_memory_id = ?",
+        (source_memory_id,),
+    )
+    entry_ids = [int(row[0]) for row in rows]
+    candidate_node_ids = await _memory_node_ids(store, conn, source_memory_id, entry_ids)
+
+    for entry_batch in _chunked(entry_ids, _SQLITE_BATCH_SIZE):
+        placeholders = ",".join("?" for _ in entry_batch)
+        await store._execute(
+            conn,
+            f"DELETE FROM livingmemory_graph_entries_fts WHERE entry_id IN ({placeholders})",
+            entry_batch,
+        )
+        await store._execute(
+            conn,
+            f"DELETE FROM graph_entry_nodes WHERE entry_id IN ({placeholders})",
+            entry_batch,
+        )
+        await store._execute(
+            conn,
+            f"DELETE FROM graph_entries WHERE id IN ({placeholders})",
+            entry_batch,
+        )
+
+    await _preserve_shared_edges(store, conn, [source_memory_id])
+    await store._execute(
+        conn,
+        "DELETE FROM graph_edges WHERE source_memory_id = ?",
+        (source_memory_id,),
+    )
+    return entry_ids, candidate_node_ids
+
+
+async def delete_graph_for_memory(
+    store: Any, source_memory_id: int, *, tx: Any = None
+) -> int:
+    """Delete the graph artifacts owned by one memory.
+
+    Returns the number of deleted entries.  Orphaned nodes are pruned in the
+    same transaction.
+    """
+    async with _write_scope(store, tx) as conn:
+        entry_ids, candidate_node_ids = await _delete_memory_rows(
+            store, conn, int(source_memory_id)
+        )
+        await _delete_orphan_nodes(store, conn, candidate_node_ids)
+    return len(entry_ids)
+
+
+# ---------------------------------------------------------------------------
+# read side (upstream storage/graph_store_read.py)
+# ---------------------------------------------------------------------------
+def _hub_penalty(degree: int) -> float:
+    """Weight multiplier for a node with the given active-edge degree."""
+    return 1.0 / (1.0 + math.log1p(max(0, int(degree))))
+
+
+async def _node_hub_factors(
+    store: Any, conn: Any, node_ids: Sequence[int]
+) -> dict[int, float]:
+    """Return normalized 1/(1+log1p(degree)) factors for expansion nodes."""
+    unique_ids = sorted({int(node_id) for node_id in node_ids})
+    # A single factor always normalizes to one.
+    if len(unique_ids) <= 1:
+        return dict.fromkeys(unique_ids, 1.0)
+    placeholders = ",".join("?" * len(unique_ids))
+    rows = await store._fetchall(
+        conn,
+        f"""
+        SELECT node_id, COUNT(*) AS degree
+        FROM (
+            SELECT source_node_id AS node_id FROM graph_edges
+            WHERE status = 'active' AND source_node_id IN ({placeholders})
+            UNION ALL
+            SELECT target_node_id AS node_id FROM graph_edges
+            WHERE status = 'active' AND target_node_id IN ({placeholders})
+        )
+        GROUP BY node_id
+        """,
+        (*unique_ids, *unique_ids),
+    )
+    degrees = {int(row[0]): int(row[1]) for row in rows}
+    raw = {
+        node_id: _hub_penalty(degrees.get(node_id, 0)) for node_id in unique_ids
+    }
+    peak = max(raw.values())
+    return {node_id: value / peak for node_id, value in raw.items()}
+
+
+async def search_entries_by_fts(
+    store: Any,
+    fts_query: str,
+    *,
+    limit: int,
+    space_ids: Sequence[str] | None = None,
+    persona_id: str | None = None,
+    tx: Any = None,
+) -> list[dict[str, Any]]:
+    """Search graph entries through the FTS table."""
+    filters: list[str] = []
+    params: list[Any] = [fts_query]
+    scope_clause, scope_params = _scope_clause("ge.session_id", space_ids)
+    if scope_clause:
+        filters.append(scope_clause)
+        params.extend(scope_params)
+    if persona_id is not None:
+        filters.append("ge.persona_id = ?")
+        params.append(persona_id)
+
+    conn = _read_conn(store, tx)
+    archived_exclusion = await _archived_memory_exclusion(
+        store, conn, "ge.source_memory_id"
+    )
+    if archived_exclusion is not None:
+        filters.append(archived_exclusion)
+    where_clause = f"AND {' AND '.join(filters)}" if filters else ""
+
+    rows = await store._fetchall(
+        conn,
+        f"""
+        SELECT ge.id, ge.source_memory_id, ge.content, ge.metadata,
+               ge.entry_type, ge.relation_type,
+               bm25(livingmemory_graph_entries_fts) AS score
+        FROM livingmemory_graph_entries_fts
+        JOIN graph_entries ge ON ge.id = livingmemory_graph_entries_fts.entry_id
+        WHERE livingmemory_graph_entries_fts MATCH ? {where_clause}
+        ORDER BY score ASC, ge.source_memory_id DESC, ge.content DESC
+        LIMIT ?
+        """,
+        (*params, int(limit)),
+    )
+    if not rows:
+        return []
+
+    scores = [float(row[6]) for row in rows]
+    max_score = max(scores)
+    min_score = min(scores)
+    score_range = max_score - min_score
+    hits: list[dict[str, Any]] = []
+    for row in rows:
+        normalized = (
+            1.0
+            if score_range == 0
+            else (max_score - float(row[6])) / score_range
+        )
+        hits.append(
+            {
+                "entry_id": int(row[0]),
+                "source_memory_id": int(row[1]),
+                "content": row[2],
+                "metadata": safe_json_dict(row[3]),
+                "entry_type": row[4],
+                "relation_type": row[5],
+                "score": normalized,
+            }
+        )
+    return hits
+
+
+async def search_node_ids_by_tokens(
+    store: Any,
+    tokens: Sequence[str],
+    *,
+    limit: int,
+    tx: Any = None,
+) -> list[int]:
+    """Retrieve ordered node IDs for expansion without loading display metadata."""
+    normalized_tokens = list(
+        dict.fromkeys(token.strip() for token in tokens if token and token.strip())
+    )
+    if not normalized_tokens:
+        return []
+
+    conn = _read_conn(store, tx)
+    archived_filter = (
+        _NODE_ARCHIVE_FILTER_SQL
+        if await _documents_table_exists(store, conn)
+        else ""
+    )
+    single_batch = len(normalized_tokens) <= _NODE_TOKEN_QUERY_BATCH_SIZE
+    rows_by_id: dict[int, tuple] = {}
+    for start in range(0, len(normalized_tokens), _NODE_TOKEN_QUERY_BATCH_SIZE):
+        batch = normalized_tokens[start : start + _NODE_TOKEN_QUERY_BATCH_SIZE]
+        clauses: list[str] = []
+        params: list[Any] = []
+        for token in batch:
+            clauses.append("canonical_value LIKE ?")
+            params.append(f"%{token}%")
+        rows = await store._fetchall(
+            conn,
+            f"""
+            SELECT id, node_key, canonical_value FROM graph_nodes
+            WHERE ({" OR ".join(clauses)}) {archived_filter}
+            ORDER BY LENGTH(canonical_value) ASC, node_key ASC
+            LIMIT ?
+            """,
+            (*params, int(limit)),
+        )
+        if single_batch:
+            return [int(row[0]) for row in rows]
+        for row in rows:
+            rows_by_id.setdefault(int(row[0]), row)
+
+    ordered = sorted(
+        rows_by_id.values(),
+        key=lambda row: (len(str(row[2])), str(row[1])),
+    )[: int(limit)]
+    return [int(row[0]) for row in ordered]
+
+
+async def entries_for_node_ids(
+    store: Any,
+    node_ids: Sequence[int],
+    *,
+    limit: int,
+    space_ids: Sequence[str] | None = None,
+    persona_id: str | None = None,
+    tx: Any = None,
+) -> list[dict[str, Any]]:
+    """Expand one hop from matched nodes to their linked entries."""
+    if not node_ids:
+        return []
+
+    placeholders = ",".join("?" for _ in node_ids)
+    filters: list[str] = []
+    params: list[Any] = list(node_ids)
+
+    scope_clause, scope_params = _scope_clause("ge.session_id", space_ids)
+    if scope_clause:
+        filters.append(scope_clause)
+        params.extend(scope_params)
+    if persona_id is not None:
+        filters.append("ge.persona_id = ?")
+        params.append(persona_id)
+
+    conn = _read_conn(store, tx)
+    archived_exclusion = await _archived_memory_exclusion(
+        store, conn, "ge.source_memory_id"
+    )
+    if archived_exclusion is not None:
+        filters.append(archived_exclusion)
+    where_clause = f"AND {' AND '.join(filters)}" if filters else ""
+
+    factors = await _node_hub_factors(store, conn, node_ids)
+    # Keep the node index first even when many entries share a persona.
+    rows = await store._fetchall(
+        conn,
+        f"""
+        SELECT ge.id, ge.source_memory_id, ge.content, ge.metadata,
+               ge.entry_type, ge.relation_type,
+               COUNT(DISTINCT gen.node_id) AS hit_count,
+               GROUP_CONCAT(DISTINCT gen.node_id) AS linked_node_ids
+        FROM graph_entry_nodes gen
+        CROSS JOIN graph_entries ge ON ge.id = gen.entry_id
+        WHERE gen.node_id IN ({placeholders}) {where_clause}
+        GROUP BY ge.id
+        ORDER BY hit_count DESC, ge.source_memory_id DESC, ge.content DESC
+        LIMIT ?
+        """,
+        (*params, max(1, int(limit)) * _EXPANSION_OVERFETCH),
+    )
+
+    hits: list[dict[str, Any]] = []
+    for row in rows:
+        linked_node_ids = [
+            int(value) for value in str(row[7] or "").split(",") if value
+        ]
+        # 从低 degree 节点扩展出来的入口权重更高；hub 节点命中多但信息泛，
+        # 用最大因子（最具体的那条路径）避免多路径命中被过度惩罚。
+        penalty = max(
+            (factors.get(node_id, 1.0) for node_id in linked_node_ids),
+            default=1.0,
+        )
+        base_score = min(1.0, 0.35 + 0.15 * int(row[6]))
+        hits.append(
+            {
+                "entry_id": int(row[0]),
+                "source_memory_id": int(row[1]),
+                "content": row[2],
+                "metadata": safe_json_dict(row[3]),
+                "entry_type": row[4],
+                "relation_type": row[5],
+                "score": min(1.0, base_score * penalty),
+                "hit_count": int(row[6]),
+                "hub_penalty": round(penalty, 4),
+            }
+        )
+    # Tie-break on source_memory_id and content instead of physical entry_id so
+    # retrieval does not depend on insertion order.
+    hits.sort(
+        key=lambda hit: (hit["score"], hit["source_memory_id"], hit["content"]),
+        reverse=True,
+    )
+    del hits[max(1, int(limit)) :]
+    return hits
+
+
+async def neighbor_node_ids(
+    store: Any,
+    node_ids: Sequence[int],
+    *,
+    limit: int,
+    tx: Any = None,
+) -> list[int]:
+    """Return graph nodes adjacent to the given nodes through active edges."""
+    if not node_ids:
+        return []
+
+    normalized_ids = sorted({int(item) for item in node_ids})
+    placeholders = ",".join("?" for _ in normalized_ids)
+    limit = max(1, min(int(limit), 500))
+
+    conn = _read_conn(store, tx)
+    rows = await store._fetchall(
+        conn,
+        f"""
+        SELECT agg.neighbor_id, agg.total_weight, COALESCE(gn.node_key, '') AS node_key
+        FROM (
+            SELECT neighbor_id, SUM(edge_weight) AS total_weight
+            FROM (
+                SELECT target_node_id AS neighbor_id, weight AS edge_weight
+                FROM graph_edges
+                WHERE source_node_id IN ({placeholders})
+                  AND status = 'active'
+                UNION ALL
+                SELECT source_node_id AS neighbor_id, weight AS edge_weight
+                FROM graph_edges
+                WHERE target_node_id IN ({placeholders})
+                  AND status = 'active'
+            )
+            WHERE neighbor_id NOT IN ({placeholders})
+            GROUP BY neighbor_id
+        ) agg
+        LEFT JOIN graph_nodes gn ON gn.id = agg.neighbor_id
+        ORDER BY agg.total_weight DESC, node_key ASC, agg.neighbor_id ASC
+        LIMIT ?
+        """,
+        (
+            *normalized_ids,
+            *normalized_ids,
+            *normalized_ids,
+            max(1, limit) * _EXPANSION_OVERFETCH,
+        ),
+    )
+    factors = await _node_hub_factors(store, conn, [int(row[0]) for row in rows])
+
+    # Rank by edge weight * hub penalty, tie-breaking on stable node_key
+    # rather than physical node id so neighbor selection is order-independent.
+    ranked = sorted(
+        (
+            (
+                float(row[1] or 0.0) * factors.get(int(row[0]), 1.0),
+                str(row[2] or ""),
+                int(row[0]),
+            )
+            for row in rows
+        ),
+        key=lambda item: (-item[0], item[1], item[2]),
+    )
+    return [neighbor_id for _, _, neighbor_id in ranked[: max(1, limit)]]
+
+
+async def graph_stats(store: Any, *, tx: Any = None) -> dict[str, int]:
+    """Return the graph storage counts for status reporting."""
+    conn = _read_conn(store, tx)
+    nodes = await store._fetchone(conn, "SELECT COUNT(*) FROM graph_nodes", ())
+    edges = await store._fetchone(conn, "SELECT COUNT(*) FROM graph_edges", ())
+    entries = await store._fetchone(conn, "SELECT COUNT(*) FROM graph_entries", ())
+    return {
+        "graph_nodes": int(nodes[0]) if nodes else 0,
+        "graph_edges": int(edges[0]) if edges else 0,
+        "graph_entries": int(entries[0]) if entries else 0,
+    }
+
+
+__all__ = [
+    "store_graph_structure",
+    "delete_graph_for_memory",
+    "search_entries_by_fts",
+    "search_node_ids_by_tokens",
+    "entries_for_node_ids",
+    "neighbor_node_ids",
+    "graph_stats",
+]

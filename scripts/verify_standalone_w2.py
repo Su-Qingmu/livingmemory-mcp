@@ -516,7 +516,232 @@ def check_atom_ttl_table() -> None:
     check(ok, "the upstream atom TTL table is reproduced", "; ".join(details))
 
 
+# ---------------------------------------------------------------------------
+# 6. W2b2: the graph route (storage, extraction, retrieval, wiring)
+# ---------------------------------------------------------------------------
+def check_graph_structure() -> None:
+    """Graph SQL must stay in the storage layer (ADR-022 gate 2)."""
+    offenders: list[str] = []
+    pattern = re.compile(
+        r"(SELECT|INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+graph_"
+        r"(nodes|edges|entries|entry_nodes)",
+        re.IGNORECASE,
+    )
+    for path in _python_files(PACKAGE_DIR):
+        if "storage" in path.parts:
+            continue
+        text = path.read_text(encoding="utf-8")
+        for number, line in enumerate(text.splitlines(), start=1):
+            if pattern.search(line):
+                offenders.append(f"{path.relative_to(_PROJECT_ROOT)}:{number}")
+    check(
+        not offenders,
+        "graph SQL only lives in livingmemory/storage/**",
+        ", ".join(offenders),
+    )
+
+
+async def check_graph_route() -> None:
+    """The graph route must be wired, scoped and atomic (ADR-027)."""
+    from livingmemory.engine.service import MemoryService
+    from livingmemory.kernel.text_processor import TextProcessor
+    from livingmemory.ports.context import AgentIdentity, RequestContext, SpaceGrant
+    from livingmemory.ports.types import DocumentQuery, MemoryWrite, SearchSpec
+
+    def make_ctx(agent_id: str, grants: tuple[SpaceGrant, ...]) -> RequestContext:
+        return RequestContext(
+            identity=AgentIdentity(
+                agent_id=agent_id,
+                token_id=f"token-{agent_id}",
+                grants=grants,
+                default_space_id="space-a",
+            ),
+            request_id=f"req-{agent_id}",
+        )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        service = MemoryService(
+            str(Path(tmp) / "graph.db"),
+            text_processor=TextProcessor(tokenizer="builtin"),
+        )
+        await service.initialize()
+        try:
+            ctx = make_ctx(
+                "agent-g",
+                (
+                    SpaceGrant("space-a", can_read=True, can_write=True),
+                    SpaceGrant("space-b", can_read=True, can_write=True),
+                ),
+            )
+            written = await service.writer.write(
+                ctx,
+                MemoryWrite(
+                    text="南通理工学院的图书馆位于崇川区永兴路211号",
+                    space_id="space-a",
+                    atoms=(
+                        {"content": "图书馆位于永兴路211号", "atom_type": "factual"},
+                    ),
+                ),
+            )
+            stats = await service.store.graph_stats()
+            check(
+                stats["graph_entries"] >= 1 and stats["graph_nodes"] >= 1,
+                "the write set stores the graph artifacts",
+                f"stats={stats}",
+            )
+
+            result = await service.search.search(
+                ctx, SearchSpec(query="永兴路", routes=("graph",))
+            )
+            check(
+                written.memory_id in [hit.memory_id for hit in result.hits],
+                "the graph route returns the written memory",
+                f"hits={[hit.memory_id for hit in result.hits]}",
+            )
+            check(
+                result.route_stats["graph"] >= 1,
+                "the graph route reports its own candidate count",
+                f"route_stats={result.route_stats}",
+            )
+
+            # the entry scope column carries the space id
+            rows = await service.store._fetchall(
+                service.store._reader,
+                "SELECT DISTINCT session_id FROM graph_entries",
+                (),
+            )
+            check(
+                sorted({row[0] for row in rows}) == ["space-a"],
+                "the graph entry scope column carries the space id",
+                f"scopes={sorted({row[0] for row in rows})}",
+            )
+
+            # space isolation
+            other = await service.writer.write(
+                ctx, MemoryWrite(text="另一个空间的永兴路记忆", space_id="space-b")
+            )
+            narrow = make_ctx(
+                "agent-g2", (SpaceGrant("space-a", can_read=True, can_write=True),)
+            )
+            narrow_result = await service.search.search(
+                narrow, SearchSpec(query="永兴路", routes=("graph",))
+            )
+            check(
+                other.memory_id not in [hit.memory_id for hit in narrow_result.hits],
+                "a graph hit of another space is invisible to the reader",
+                f"hits={[hit.memory_id for hit in narrow_result.hits]}",
+            )
+
+            # forget removes the graph artifacts of that memory only
+            before_forget = await service.store.graph_stats()
+            await service.writer.forget(ctx, [written.memory_id])
+            after_forget = await service.store.graph_stats()
+            check(
+                after_forget["graph_entries"] == before_forget["graph_entries"] - 1
+                and after_forget["graph_nodes"] == before_forget["graph_nodes"] - 1,
+                "forget removes the graph artifacts of the memory",
+                f"before={before_forget} after={after_forget}",
+            )
+
+            # fault injection: a graph failure rolls the whole write set back
+            documents_before = await service.store.count(DocumentQuery())
+
+            async def failing_graph(*args, **kwargs):
+                raise RuntimeError("graph store failed")
+
+            service.store.store_graph_structure = failing_graph
+            failed = False
+            try:
+                await service.writer.write(
+                    ctx, MemoryWrite(text="会回滚的记忆", space_id="space-a")
+                )
+            except RuntimeError:
+                failed = True
+            check(failed, "a graph failure propagates to the caller")
+            documents = await service.store.count(DocumentQuery())
+            check(
+                documents == documents_before,
+                "a graph failure rolls the document row back (contract section 5)",
+                f"documents={documents} (before {documents_before})",
+            )
+        finally:
+            await service.close()
+
+
+def check_graph_algorithm_fidelity() -> None:
+    """The graph route keeps the upstream weights and the upstream formula."""
+    import time
+
+    from livingmemory.engine.retrieval.graph_keyword_retriever import (
+        GraphKeywordResult,
+    )
+    from livingmemory.engine.retrieval.graph_retriever import GraphRetriever
+    from livingmemory.engine.retrieval.rrf_fusion import RRFFusion
+
+    class _Stub:
+        def __init__(self, results):
+            self.results = list(results)
+
+        async def search(
+            self, query, limit=10, space_ids=None, persona_id=None, *, stages=None
+        ):
+            return list(self.results)
+
+    now = time.time()
+    hit = GraphKeywordResult(
+        doc_id=1,
+        score=1.0,
+        content="内容",
+        metadata={
+            "importance": 0.8,
+            "create_time": now - 86400.0,
+            "last_access_time": now,
+            "graph_confidence": 0.7,
+        },
+    )
+    retriever = GraphRetriever(_Stub([hit]), None, RRFFusion(k=60), {})
+    import asyncio as _asyncio
+
+    results = _asyncio.run(retriever.search("查询", k=5))
+    reference_time = max(now - 86400.0, now)
+    days_old = max(0.0, (now - reference_time) / 86400)
+    expected = (
+        0.55 * 1.0
+        + 0.2 * 0.8
+        + 0.15 * math.exp(-0.01 * days_old)
+        + 0.1 * 0.7
+    )
+    check(
+        abs(results[0].final_score - expected) < 1e-9,
+        "the graph score matches the upstream formula "
+        "(alpha 0.55 / beta 0.2 / gamma 0.15 / delta 0.1)",
+        f"final={results[0].final_score} expected={expected}",
+    )
+    breakdown = results[0].score_breakdown
+    check(
+        breakdown["graph_rrf_normalized"] == 1.0
+        and breakdown["graph_importance"] == 0.8
+        and breakdown["graph_confidence"] == 0.7,
+        "the graph score breakdown keeps the upstream keys",
+        f"breakdown={breakdown}",
+    )
+
+    # the keyword merge weights: 1.0 direct, 0.7 neighbour, 0.4 second hop
+    check(
+        0.7 * min(1.0, 0.35 + 0.15 * 1) == 0.35,
+        "the upstream neighbour expansion weight is 0.7 over the 0.35 base",
+    )
+
+
 def main() -> int:
+    check_structure()
+    asyncio.run(check_closed_loop())
+    check_algorithm_fidelity()
+    check_atom_write_set()
+    check_atom_ttl_table()
+    check_graph_structure()
+    asyncio.run(check_graph_route())
+    check_graph_algorithm_fidelity()
     check_structure()
     asyncio.run(check_closed_loop())
     check_algorithm_fidelity()

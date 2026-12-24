@@ -48,10 +48,20 @@ _IDEMPOTENCY_META_KEY = "_idempotency_fingerprint"
 class MemoryWriter:
     """WritePort implementation over the frozen DocumentStore / VectorIndex ports."""
 
-    def __init__(self, store: Any, vector_index: Any = None, config: dict[str, Any] | None = None) -> None:
+    def __init__(
+        self,
+        store: Any,
+        vector_index: Any = None,
+        config: dict[str, Any] | None = None,
+        graph_extractor: Any = None,
+    ) -> None:
         self.store = store
         self.vector_index = vector_index
         self.config = config or {}
+        # W2b2: the graph extractor turns one memory into graph artifacts.
+        # None disables the graph write, exactly like upstream skips the
+        # graph store when it is not configured.
+        self.graph_extractor = graph_extractor
 
     # -- helpers ------------------------------------------------------------
     @staticmethod
@@ -132,8 +142,10 @@ class MemoryWriter:
     ) -> WriteResult:
         """Create one memory.
 
-        The write set is documents row + FTS row + atoms + source record; all
-        of it lands in ONE transaction (W2b1, ADR-026).
+        The write set is documents row + FTS row + atoms + graph artifacts
+        + source record; all of it lands in ONE transaction (W2b1/ADR-026,
+        W2b2/ADR-027 - the frozen contract section 5 lists graph in the
+        atomic set).
         """
         if not isinstance(atom.text, str) or not atom.text.strip():
             raise InvalidRequestError("memory text must be a non-empty string")
@@ -228,6 +240,17 @@ class MemoryWriter:
                 item.parent_memory_id = memory_id
             written = await self.store.insert_atoms(memory_id, prepared, tx=tx)
             atoms_written = len(written)
+        graph_entries = 0
+        if self.graph_extractor is not None:
+            graph = self.graph_extractor.extract(
+                memory_id, doc.text, doc.metadata, atoms=prepared
+            )
+            # The graph entry scope column carries the space_id (ADR-027).
+            for entry in graph.entries:
+                entry.session_id = doc.space_id
+            graph_entries = await self.store.store_graph_structure(
+                graph.nodes, graph.edges, graph.entries, tx=tx
+            )
         if atom.source:
             await self.store.upsert_memory_source(memory_id, [atom.source], tx=tx)
         return WriteResult(
@@ -236,7 +259,7 @@ class MemoryWriter:
             action="created",
             vector_indexed=False,
             atoms_written=atoms_written,
-            graph_entries=0,
+            graph_entries=graph_entries,
         )
 
     @staticmethod
@@ -414,6 +437,8 @@ class MemoryWriter:
             await self.store.delete(memory_id, hard=False, tx=tx)
             # upstream deletes the owned atoms together with the memory
             await self.store.delete_atoms_by_parent(memory_id, tx=tx)
+            # the graph artifacts of that memory go with it (W2b2)
+            await self.store.delete_graph_for_memory(memory_id, tx=tx)
             await self.store.delete_memory_source(memory_id, tx=tx)
             changed += 1
         return changed

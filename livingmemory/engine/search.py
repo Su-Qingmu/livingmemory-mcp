@@ -43,7 +43,7 @@ from livingmemory.ports.types import (
 )
 
 _KNOWN_ROUTES = {"bm25", "vector", "graph", "hybrid", "recent"}
-_QUERY_ROUTES = {"bm25", "vector", "hybrid"}
+_QUERY_ROUTES = {"bm25", "vector", "graph", "hybrid"}
 
 
 def _estimate_tokens(text: str) -> int:
@@ -102,12 +102,16 @@ class MemorySearch:
         hybrid_retriever: Any = None,
         vector_index: Any = None,
         config: dict[str, Any] | None = None,
+        graph_retriever: Any = None,
     ) -> None:
         self.store = store
         self.bm25_retriever = bm25_retriever
         self.hybrid_retriever = hybrid_retriever
         self.vector_index = vector_index
         self.config = config or {}
+        # W2b2: the graph route is optional; without it an explicit graph
+        # request still fails loudly instead of silently returning nothing.
+        self.graph_retriever = graph_retriever
 
     @property
     def vector_enabled(self) -> bool:
@@ -126,9 +130,9 @@ class MemorySearch:
         for route in routes:
             if route not in _KNOWN_ROUTES:
                 raise InvalidRequestError(f"unknown route {route!r}")
-        if "graph" in routes:
+        if "graph" in routes and self.graph_retriever is None:
             raise CapabilityUnavailableError(
-                "the graph route is not wired yet (W2b)"
+                "the graph route is not wired (no graph retriever configured)"
             )
         if set(routes) & _QUERY_ROUTES and not (spec.query or "").strip():
             raise InvalidRequestError("query must be a non-empty string for query routes")
@@ -142,7 +146,7 @@ class MemorySearch:
             statuses = ("active", "superseded")
 
         diagnostics: dict[str, Any] = {}
-        route_counts: dict[str, int] = {"bm25": 0, "vector": 0}
+        route_counts: dict[str, int] = {"bm25": 0, "vector": 0, "graph": 0}
         candidates: list[tuple[MemoryHit, str]] = []
 
         if "hybrid" in routes and self.hybrid_retriever is not None:
@@ -219,6 +223,29 @@ class MemorySearch:
                             )
                         )
 
+        if "graph" in routes:
+            graph_results = await self.graph_retriever.search(
+                spec.query,
+                k=max(spec.k, spec.k * 3),
+                space_ids=spaces,
+                persona_id=None,
+                diagnostics=diagnostics,
+            )
+            route_counts["graph"] = len(graph_results)
+            for item in graph_results:
+                candidates.append(
+                    (
+                        MemoryHit(
+                            memory_id=item.doc_id,
+                            text=item.content,
+                            score=item.final_score,
+                            route="graph",
+                            metadata=dict(item.metadata),
+                        ),
+                        "graph",
+                    )
+                )
+
         # -- hydrate the authoritative row fields (space / time / importance) --
         if candidates:
             doc_map = {
@@ -294,7 +321,7 @@ class MemorySearch:
             route_stats={
                 "bm25": route_counts.get("bm25", 0),
                 "vector": route_counts.get("vector", 0),
-                "graph": 0,
+                "graph": route_counts.get("graph", 0),
                 "hybrid": route_counts.get("hybrid", 0),
             },
             degraded=not self.vector_enabled,
@@ -430,14 +457,24 @@ class MemorySearch:
                 vector_generation = getattr(meta, "generation", None)
             except Exception:
                 logger.warning("[Search] 向量统计读取失败", exc_info=True)
+        atoms_total = 0
+        graph_nodes = 0
+        graph_entries = 0
+        try:
+            atoms_total = await self.store.count_atoms()
+            graph_counts = await self.store.graph_stats()
+            graph_nodes = int(graph_counts.get("graph_nodes", 0))
+            graph_entries = int(graph_counts.get("graph_entries", 0))
+        except Exception:
+            logger.warning("[Search] 图谱/原子统计读取失败", exc_info=True)
         return MemoryStats(
             documents_total=total,
             documents_active=active,
             documents_archived=archived,
             documents_superseded=superseded,
-            atoms_total=0,
-            graph_nodes=0,
-            graph_entries=0,
+            atoms_total=atoms_total,
+            graph_nodes=graph_nodes,
+            graph_entries=graph_entries,
             vector_enabled=vector_enabled,
             vector_generation=vector_generation,
             vector_count=vector_count,

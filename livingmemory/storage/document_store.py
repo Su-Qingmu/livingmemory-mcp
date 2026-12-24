@@ -36,6 +36,7 @@ from typing import Any, AsyncIterator, Callable, Sequence
 import aiosqlite
 
 from ..kernel.text_processor import create_text_processor
+from ..models.graph_models import GraphEdge, GraphEntry, GraphNode
 from ..ports.context import TxHandle
 from ..ports.errors import (
     ClosedError,
@@ -55,6 +56,7 @@ from ..ports.types import (
     StorageHealth,
 )
 from . import atom_store as _atom_store
+from . import graph_store as _graph_store
 from . import source_store as _source_store
 from .connection import open_connection, resolve_journal_mode
 from .errors import translate_storage_error
@@ -1558,6 +1560,106 @@ class SQLiteDocumentStore:
         return await _rebuild_fts_table(
             self, fts_table, batch_size=batch_size, tx=tx
         )
+
+    # -- graph artifacts (W2b2 batch; ADR-027) ---------------------------
+    # The graph SQL lives in storage/graph_store.py; the port methods only
+    # delegate, so the engine never sees a statement.
+    async def store_graph_structure(
+        self,
+        nodes: Sequence[GraphNode],
+        edges: Sequence[GraphEdge],
+        entries: Sequence[GraphEntry],
+        *,
+        tx: TxHandle | None = None,
+    ) -> list[int]:
+        """Store one memory's graph structure (ADR-027)."""
+        self._ensure_open()
+        return await _graph_store.store_graph_structure(
+            self, nodes, edges, entries, tx=tx
+        )
+
+    async def delete_graph_for_memory(
+        self,
+        source_memory_id: int,
+        *,
+        tx: TxHandle | None = None,
+    ) -> int:
+        """Delete the graph artifacts of one memory (ADR-027)."""
+        self._ensure_open()
+        return await _graph_store.delete_graph_for_memory(
+            self, source_memory_id, tx=tx
+        )
+
+    async def search_graph_entries(
+        self,
+        fts_query: str,
+        *,
+        limit: int = 10,
+        space_ids: Sequence[str] | None = None,
+        persona_id: str | None = None,
+        tx: TxHandle | None = None,
+    ) -> list[dict[str, Any]]:
+        """Search the graph entry FTS index (ADR-027)."""
+        self._ensure_open()
+        return await _graph_store.search_entries_by_fts(
+            self,
+            fts_query,
+            limit=limit,
+            space_ids=space_ids,
+            persona_id=persona_id,
+            tx=tx,
+        )
+
+    async def search_graph_node_ids(
+        self,
+        tokens: Sequence[str],
+        *,
+        limit: int = 20,
+        tx: TxHandle | None = None,
+    ) -> list[int]:
+        """Node ids matching the given tokens (ADR-027)."""
+        self._ensure_open()
+        return await _graph_store.search_node_ids_by_tokens(
+            self, tokens, limit=limit, tx=tx
+        )
+
+    async def list_graph_entries_for_nodes(
+        self,
+        node_ids: Sequence[int],
+        *,
+        limit: int = 20,
+        space_ids: Sequence[str] | None = None,
+        persona_id: str | None = None,
+        tx: TxHandle | None = None,
+    ) -> list[dict[str, Any]]:
+        """Entries linked to the given nodes (ADR-027)."""
+        self._ensure_open()
+        return await _graph_store.entries_for_node_ids(
+            self,
+            node_ids,
+            limit=limit,
+            space_ids=space_ids,
+            persona_id=persona_id,
+            tx=tx,
+        )
+
+    async def list_graph_neighbor_node_ids(
+        self,
+        node_ids: Sequence[int],
+        *,
+        limit: int = 20,
+        tx: TxHandle | None = None,
+    ) -> list[int]:
+        """Adjacent node ids through active edges (ADR-027)."""
+        self._ensure_open()
+        return await _graph_store.neighbor_node_ids(
+            self, node_ids, limit=limit, tx=tx
+        )
+
+    async def graph_stats(self, *, tx: TxHandle | None = None) -> dict[str, int]:
+        """Counts of graph nodes / edges / entries (ADR-027)."""
+        self._ensure_open()
+        return await _graph_store.graph_stats(self, tx=tx)
 
 
 def create_document_store(

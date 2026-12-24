@@ -226,3 +226,25 @@ DocumentStore.initialize() → DocumentStore.migrate() → VectorIndex.initializ
 4. **原子性要求**：`WritePort.write` 的写入集合为 documents + FTS + atoms + source，**同一事务**：任一环节失败 → 全部回滚（§5）。上游在 atom 失败时会留下已提交文档，本服务不复制该行为（ADR-026）。
 5. **所有权**：契约由主架构师独占；实现落在 `livingmemory/storage/{atom_store,source_store}.py`，`DocumentStore` 仅做委托；引擎层只调用端口方法，不出现 SQL。
 6. **与 A5 的关系**：`DocumentQuery` 的过滤字段不适用于原子检索（原子检索属 W2b2），本批只用 `parent_memory_id` 精确取原子。
+## 14. 冻结修订 A7：W2b2 的图谱端口方法（2026-12-24，ADR-027）
+
+与 §10（A1）、§11（A2/A3/A4）、§12（A5）、§13（A6）并行生效，**不覆盖**上文。
+
+1. **`DocumentStore` 新增 7 个方法**（八端口清单不变）：
+
+| 方法 | 签名 | 语义 |
+| --- | --- | --- |
+| `store_graph_structure` | `(nodes: Sequence[GraphNode], edges: Sequence[GraphEdge], entries: Sequence[GraphEntry], *, tx=None) -> list[int]` | 写入一条记忆的图谱节点/边/入口；每个入口在同事务内写一行 FTS；返回新入口 id |
+| `delete_graph_for_memory` | `(source_memory_id: int, *, tx=None) -> int` | 删除该记忆的图谱产物（入口 / 边 / 孤儿节点），返回删除的入口数 |
+| `search_graph_entries` | `(fts_query: str, *, limit=10, space_ids=None, persona_id=None, tx=None) -> list[dict[str, Any]]` | 图谱入口 FTS 检索；scope / persona 过滤在 SQL 中先于 LIMIT |
+| `search_graph_node_ids` | `(tokens: Sequence[str], *, limit=20, tx=None) -> list[int]` | 返回 canonical_value 命中词元的节点 id |
+| `list_graph_entries_for_nodes` | `(node_ids: Sequence[int], *, limit=20, space_ids=None, persona_id=None, tx=None) -> list[dict[str, Any]]` | 一跳扩展：与这些节点相连的入口 |
+| `list_graph_neighbor_node_ids` | `(node_ids: Sequence[int], *, limit=20, tx=None) -> list[int]` | 通过 active 边相邻的节点 id |
+| `graph_stats` | `(*, tx=None) -> dict[str, int]` | 图谱节点 / 边 / 入口计数 |
+
+2. **scope 口径**：`graph_entries.session_id` 物理列承载 `space_id`（ADR-027）。`space_ids` 为 None 表示不过滤，单值为 `= ?`，多值为 `IN (...)`；过滤在 LIMIT 之前。`persona_id` 为 None 表示不按人格过滤。
+3. **事务规则**：与既有端口一致 —— `tx=None` 自带一个事务，`tx=<handle>` 并入调用方事务且不自行提交/回滚。
+4. **原子性要求**：`WritePort.write` 的写入集合为 documents + FTS + atoms + **graph** + source，**同一事务**：任一环节失败 → 全部回滚。§5 已冻结该原子集（"documents + FTS + atoms + graph + source + 幂等记录"），本修订只补齐实现该原子集所需的端口方法。
+5. **错误语义**：与既有端口一致 —— 未知表/列 → InvalidRequestError；唯一键冲突 → ConflictError；busy/磁盘满 → TransientError；生命周期违规 → ClosedError。
+6. **所有权**：契约由主架构师独占；实现落在 `livingmemory/storage/graph_store.py`，`DocumentStore` 仅做委托；引擎层只调用端口方法，不出现图谱 SQL。
+7. **与 A5 / A6 的关系**：`DocumentQuery` 的过滤字段仍不适用于图谱检索（图谱有自己的 scope 列）；A6 提到的原子 scope 检索路仍属 W2b2/M4 的后续项，本批未做。

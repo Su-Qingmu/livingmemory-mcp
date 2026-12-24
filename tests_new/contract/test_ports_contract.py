@@ -187,6 +187,14 @@ def test_port_method_signatures_match_the_freeze():
             "upsert_memory_source": (("memory_id", "source"), {}, {"tx": None}, "None"),
             "get_memory_source": (("memory_id",), {}, {"tx": None}, "list[Mapping[str, Any]] | None"),
             "delete_memory_source": (("memory_id",), {}, {"tx": None}, "int"),
+            # A7 (W2b2, ADR-027): graph artifacts
+            "store_graph_structure": (("nodes", "edges", "entries"), {}, {"tx": None}, "list[int]"),
+            "delete_graph_for_memory": (("source_memory_id",), {}, {"tx": None}, "int"),
+            "search_graph_entries": (("fts_query",), {}, {"limit": 10, "space_ids": None, "persona_id": None, "tx": None}, "list[dict[str, Any]]"),
+            "search_graph_node_ids": (("tokens",), {}, {"limit": 20, "tx": None}, "list[int]"),
+            "list_graph_entries_for_nodes": (("node_ids",), {}, {"limit": 20, "space_ids": None, "persona_id": None, "tx": None}, "list[dict[str, Any]]"),
+            "list_graph_neighbor_node_ids": (("node_ids",), {}, {"limit": 20, "tx": None}, "list[int]"),
+            "graph_stats": ((), {}, {"tx": None}, "dict[str, int]"),
         },
         VectorIndex: {
             "initialize": ((), {}, {}, "None"),

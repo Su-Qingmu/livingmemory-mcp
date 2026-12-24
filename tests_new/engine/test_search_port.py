@@ -33,8 +33,19 @@ async def test_search_rejects_an_unknown_route(service):
 
 
 @pytest.mark.asyncio
-async def test_graph_route_is_not_wired_yet(service):
+async def test_graph_route_is_wired_and_returns_no_hit_without_content(service):
+    """W2b2 replaced the W2a "not wired" state (ADR-027)."""
     ctx = make_ctx()
+    result = await service.search.search(ctx, SearchSpec(query="记忆", routes=("graph",)))
+    assert result.hits == ()
+    assert result.route_stats["graph"] == 0
+
+
+@pytest.mark.asyncio
+async def test_graph_route_without_a_retriever_raises_capability_unavailable(service):
+    """A graph request without a graph retriever still fails loudly."""
+    ctx = make_ctx()
+    service.search.graph_retriever = None
     with pytest.raises(CapabilityUnavailableError):
         await service.search.search(ctx, SearchSpec(query="记忆", routes=("graph",)))
 

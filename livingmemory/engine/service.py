@@ -13,12 +13,15 @@ from __future__ import annotations
 from typing import Any
 
 from livingmemory.engine.retrieval.bm25_retriever import BM25Retriever
+from livingmemory.engine.retrieval.graph_keyword_retriever import GraphKeywordRetriever
+from livingmemory.engine.retrieval.graph_retriever import GraphRetriever
 from livingmemory.engine.retrieval.hybrid_retriever import HybridRetriever
 from livingmemory.engine.retrieval.rrf_fusion import RRFFusion
 from livingmemory.engine.retrieval.vector_retriever import VectorRoute
 from livingmemory.engine.search import MemoryRecall, MemorySearch
 from livingmemory.engine.write import MemoryWriter
 from livingmemory.logging import logger
+from livingmemory.kernel.graph_extractor import GraphExtractor
 from livingmemory.kernel.text_processor import TextProcessor
 from livingmemory.storage import create_document_store
 
@@ -46,13 +49,29 @@ class MemoryService:
         self._hybrid = HybridRetriever(
             self._bm25, self._vector_route, self._fusion, self.config
         )
-        self._writer = MemoryWriter(self._store, vector_index, self.config)
+        # W2b2: the graph route (extractor -> store -> keyword retrieval).
+        # The graph vector leg arrives with W2c; until then the route runs the
+        # keyword leg only, which is the upstream degradation branch.
+        self._graph_extractor = GraphExtractor(self.config)
+        self._graph_keyword = GraphKeywordRetriever(
+            self._store, self._text_processor, self.config
+        )
+        self._graph = GraphRetriever(
+            self._graph_keyword, None, self._fusion, self.config
+        )
+        self._writer = MemoryWriter(
+            self._store,
+            vector_index,
+            self.config,
+            graph_extractor=self._graph_extractor,
+        )
         self._search = MemorySearch(
             self._store,
             self._bm25,
             self._hybrid,
             vector_index,
             self.config,
+            graph_retriever=self._graph,
         )
         self._recall = MemoryRecall(self._search, self._store)
         self._initialized = False

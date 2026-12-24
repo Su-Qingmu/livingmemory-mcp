@@ -171,7 +171,34 @@
   - **Recall@5 真实对拍（≥95%）仍未执行**：需要真实老库与上游同源驱动，属 W2c 之后；本批只验证了 BM25 闭环与算法数值对拍。
 - **子代理**：本批派 1 个**只读**复审子代理（verifier）对拍上游算法；计划使用 `custom_provider:qiqi/gpt-6.2-sol`，但该键在当前模型目录**已不可用**（运行时拒绝派工），实际改用**继承模型**执行。
 
-### ADR-026 W2b 拆分与写侧完整原子集（2026-12-24，主架构师）
+### ADR-026 W2b 拆分与写侧完整原子集（2026-12-24，主架构师）### ADR-027 W2b2 图谱侧移植：scope 落点、原子集、等价改写与裁剪边界（2026-12-24，主架构师）
+
+- **触发**：负责人 2026-12-24 指示「现在就开 W2b2」。按 ADR-026，W2b2 = graph 存储 + 图谱抽取 + 图谱路检索 + graph route 接线。
+- **上游规模实测**：图谱侧共 10 个文件约 3745 行（`core/models/graph_models.py` 53、`core/processors/entity_resolver.py` 32 + `graph_extractor.py` 539、`core/managers/graph_memory_manager.py` 415、`core/retrieval/graph_retriever.py` 168 + `graph_keyword_retriever.py` 199 + `graph_vector_retriever.py` 292、`storage/graph_store.py` 193 + `graph_store_write.py` 731 + `graph_store_read.py` 628 + `graph_store_snapshot.py` 527）。
+- **本批交付与裁剪（逐条登记，不得写成已完成）**：
+  - **搬入**：`graph_models.py`、`entity_resolver.py`、`graph_extractor.py`、`graph_store` 的写侧与读侧、两个图谱检索器、graph route 接线、写侧图谱抽取。
+  - **不搬**：`graph_store_snapshot.py`（527 行，图快照/图视图，WebUI 专用 —— ADR-009 不实现 WebUI，留 M5/M4）、`graph_vector_retriever.py`（292 行，向量半边，留 W2c）、`graph_memory_manager.py`（415 行，上游编排器 —— 其职责在本服务由 `engine/write.py` + `engine/search.py` 承担，且上游「图谱失败只记日志」的语义已被本 ADR 明确替换）、`replace_all_from` / `clear_all`（shadow DB 重建与管理路径，留 M4 运维批次）。
+- **scope 落点（本 ADR 的核心语义决策）**：`graph_entries.session_id` 物理列在独立服务承载 **space_id**。
+  - 理由：上游只有一个作用域维度（`session_id` = unified_msg_origin），ADR-025 已把它映射为 `space_id`；独立服务同样只有一个作用域维度（space）+ persona。冻结 schema 的 `GRAPH_SCHEMA_STATEMENTS` 已在 M1 落地且不含 `space_id` 列，改表等于重开 schema 冻结；复用既有列还能让 M1.5 已迁移的图谱数据留在同一张表里。
+  - 过滤语义照搬上游 `memory_scope_sql`：无 scope → 不过滤；单 scope → `= ?`；多 scope → `IN (...)`；**过滤在 LIMIT 之前**（与 BM25 路同口径，理由同 A5）。
+  - **已知缺口（必须写明）**：M1.5 从上游库迁移进来的 `graph_entries.session_id` 是上游 UMO 字符串，与独立服务的 space_id 命名空间不同 → 这些遗留入口在 space 过滤下**默认不可见**（除非 space_id 字面等于该 UMO）。影响面仅限「图谱路对遗留数据的召回」；`documents` / atoms / source 的迁移数据不受影响。补救路径：M4 按 space 重新派生图谱，或提供一次性回填工具 —— 两者都属后续批次，本批不做。
+- **写侧失败语义（刻意偏离上游）**：图谱写入**并入文档事务**。
+  - 依据：冻结契约 §5 的 `WritePort.write` 原子集本来就列了 graph（documents + FTS + atoms + graph + source + 幂等记录）；ADR-026 已把 atoms/source 并入同一事务。
+  - 与上游的差异：上游 `graph_memory_manager.index_memory` 失败**只记日志不回滚**（文档已提交，图谱半成品残留）。本服务整单回滚，**失败面严格小于上游**，理由与 ADR-026 一致：独立服务是单权威，不允许「节点已写、入口未写」的半成品图谱。
+  - 实现：`engine/write.py` 的 `_write_set` 在同一个 `tx` 内调用 `store_graph_structure`；图谱失败即抛出，事务回滚。`forget` 同时删除该记忆的图谱产物。
+- **端口扩展 A7**：`DocumentStore` 新增 **7** 个窄方法（八端口清单不变，处置逻辑同 ADR-023 A2 / ADR-026 A6）：`store_graph_structure` / `delete_graph_for_memory` / `search_graph_entries` / `search_graph_node_ids` / `list_graph_entries_for_nodes` / `list_graph_neighbor_node_ids` / `graph_stats`。SQL 全部落在 `livingmemory/storage/graph_store.py`；`DocumentStore` 只做委托；引擎层不出现任何图谱 SQL。
+- **上游接缝的等价改写（逐条登记，语义不变）**：
+  1. `core.memory_scope.memory_scope_sql` → `livingmemory/storage/graph_store.py` 的 `_scope_clause`：三种形状（无过滤 / `= ?` / `IN (...)`）逐字照搬。
+  2. `core.memory_scope.adapter_sql` → 删除：独立服务无适配器维度；上游在无适配器上下文时本就返回常量 `"1"`（不过滤）。
+  3. `DOCUMENT_STATUS_EXPRESSION`（`json_extract(metadata,'$.status')`）→ 冻结 schema 的 `documents.status` 物理列：两者对本服务写入的行选到同一批行。
+  4. 节点检索的 trigram FTS + CJK bigram FTS → **删除**，固定走 `canonical_value LIKE '%token%'`：上游两个分支的**谓词完全相同**（trigram 分支内部也是 `LIKE`），索引只是加速器，且 trigram 索引在上游本就是「tokenizer 不可用就回退 LIKE」的能力探测产物。本批保留 LIKE 语义，索引优化留待后续性能批次。
+  5. 节点归档过滤的 CASE 表达式 → 单一等价谓词：上游两个分支（按归档集大小与链接数切换）实现的是同一个谓词「该节点没有任何指向非 active 记忆的入口」，合并写法选到同一批行。
+  6. 图谱入口 FTS 的分词口径：上游索引侧用「CJK 单字 + 相邻二字组」，查询侧用「jieba 词元 + ≥3 字展开二字组」。本服务统一到**内核口径**（jieba 词元 + CJK 二字组，`preprocess_for_bm25`），索引侧与查询侧同口径 —— 与 ADR-026 对 atom FTS 的处置一致，不新增第二套口径。上游「≥3 字展开二字组」规则是内核口径的**子集**，因此不丢召回。
+  7. 上游 `RETURNING id` 的 upsert → SELECT-then-INSERT/UPDATE：不依赖 SQLite ≥ 3.35 的 RETURNING 支持。
+  8. 上游 `aiosqlite` 自开连接 → 复用 DocumentStore 的单写连接 / 读连接（ADR-005）。
+- **图谱路的向量半边**：本批只跑关键词半边。`GraphRetriever` 的向量检索器参数可空，为空时融合收到的向量列表为空 —— 这是上游自带的降级分支；alpha/beta/gamma/delta = 0.55/0.2/0.15/0.1、时间衰减（decay_rate 0.01）与 atom 级 TTL 因子全部不动。向量半边属 W2c。
+- **hybrid 路不做改动**：上游 hybrid = BM25 + 向量，本服务保持不变。契约 §7「召回走 BM25 + Graph」在本批的落地口径是：**图谱路作为可显式请求的独立路线提供**（`routes=("graph",)` 或 `("bm25","graph")`），BM25-only 模式下调用方可走 BM25+Graph 双路；把图谱并入 hybrid 的融合会改排序语义，需另开 ADR 重做，本批不做。
+- **子代理**：本批**未产出独立复审结论** —— 上游记录的 `custom_provider:qiqi/*` 键在当前模型目录不可用，改用继承模型的两轮派工在 30 分钟内零输出被终止（W2a 批次已如实登记）。本批的替代证据是**逐行对拍**：`graph_extractor.py` / `entity_resolver.py` / `graph_models.py` 与上游逐行一致（脚本化 diff，差异 0 行）；其余搬运件的差异均为本 ADR 登记的接缝改写，并由 `scripts/verify_standalone_w2.py` 的 66 项断言与 `tests_new/graph/**` 的 34 项测试钉住。**仍缺**：一次独立的人工或异构模型复审。
 
 - **触发**：负责人 2026-12-24 指示「现在就开 W2b」。按 ADR-025，W2b = atom/graph 存储移植与图谱路接线。
 - **批次再拆分（追加式，不覆盖 ADR-025）**：实测上游图谱侧需要移植 4 组模块约 3200 行（`core/models/graph_models.py`、`core/processors/entity_resolver.py` + `graph_extractor.py`、`storage/graph_store.py` + `graph_store_read/write/snapshot.py`、`core/managers/graph_memory_manager.py`、`core/retrieval/graph_retriever.py` + `graph_keyword_retriever.py`），且图谱路的排序语义需要单独设计。故把 W2b 拆为：

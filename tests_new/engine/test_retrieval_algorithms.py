@@ -4,6 +4,7 @@ These cover the ported upstream maths directly (RRF fusion, score fusion,
 MMR, the hybrid weighting and the vector route), including the branches the
 closed-loop test never reaches because the vector index is disabled.
 """
+
 from __future__ import annotations
 
 import math
@@ -14,8 +15,8 @@ import pytest
 from livingmemory.engine.retrieval.bm25_retriever import BM25Result
 from livingmemory.engine.retrieval.hybrid_retriever import (
     HybridRetriever,
-    safe_float,
     clamp_float,
+    safe_float,
     safe_json_dict,
 )
 from livingmemory.engine.retrieval.rrf_fusion import RRFFusion
@@ -58,7 +59,9 @@ class FakeVectorIndex:
         self.added.append((list(ids), list(texts)))
         return len(ids)
 
-    async def rebuild(self, source, *, embed=None, batch_size=64, resume=True, on_progress=None):
+    async def rebuild(
+        self, source, *, embed=None, batch_size=64, resume=True, on_progress=None
+    ):
         return {"rebuilt": len(source)}
 
     async def stats(self):
@@ -78,7 +81,9 @@ def _vector(doc_id: int, score: float, text: str = "内容") -> VectorResult:
 
 def test_rrf_fuse_uses_the_upstream_rank_formula():
     fusion = RRFFusion()
-    fused = fusion.fuse([_bm25(1, 0.9), _bm25(2, 0.5)], [_vector(2, 0.8), _vector(3, 0.4)], top_k=3)
+    fused = fusion.fuse(
+        [_bm25(1, 0.9), _bm25(2, 0.5)], [_vector(2, 0.8), _vector(3, 0.4)], top_k=3
+    )
     scores = {item.doc_id: item.rrf_score for item in fused}
     assert scores[1] == pytest.approx(1.0 / 61)
     assert scores[2] == pytest.approx(1.0 / 62 + 1.0 / 61)
@@ -136,7 +141,10 @@ async def test_vector_route_filters_by_space_and_persona(service):
     written = await service.writer.write(
         ctx, MemoryWrite(text="向量路的空间隔离", space_id="space-a")
     )
-    route = VectorRoute(FakeVectorIndex([VectorHit(memory_id=written.memory_id, score=0.8)]), service.store)
+    route = VectorRoute(
+        FakeVectorIndex([VectorHit(memory_id=written.memory_id, score=0.8)]),
+        service.store,
+    )
     hits = await route.search(ctx, "查询", limit=5, space_ids=("space-a",))
     assert [hit.doc_id for hit in hits] == [written.memory_id]
 
@@ -155,7 +163,9 @@ async def test_vector_route_requires_an_enabled_index(service):
 
 
 @pytest.mark.asyncio
-async def test_hybrid_search_uses_both_routes_when_the_vector_index_is_enabled(tmp_path):
+async def test_hybrid_search_uses_both_routes_when_the_vector_index_is_enabled(
+    tmp_path,
+):
     from livingmemory.engine.service import MemoryService
     from livingmemory.kernel.text_processor import TextProcessor
     from livingmemory.ports.types import MemoryWrite, VectorHit
@@ -169,7 +179,9 @@ async def test_hybrid_search_uses_both_routes_when_the_vector_index_is_enabled(t
     await svc.initialize()
     try:
         ctx = make_ctx()
-        await svc.writer.write(ctx, MemoryWrite(text="混合检索的记忆内容", space_id="space-a"))
+        await svc.writer.write(
+            ctx, MemoryWrite(text="混合检索的记忆内容", space_id="space-a")
+        )
         result = await svc.recall.recall(ctx, "混合检索", k=5)
         assert result.degraded is False
         assert result.vector_status == "enabled"

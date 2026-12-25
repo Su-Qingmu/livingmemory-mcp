@@ -42,10 +42,10 @@ import asyncio
 import contextlib
 import json
 import math
+from collections.abc import Sequence
 from datetime import datetime, timezone
-from typing import Any, Sequence
+from typing import Any
 
-from livingmemory.logging import logger
 from livingmemory.models.graph_models import GraphEdge, GraphEntry, GraphNode
 from livingmemory.models.json_utils import safe_json_dict
 
@@ -106,7 +106,9 @@ async def _insert(store: Any, conn: Any, sql: str, params: Sequence[Any]) -> int
     return int(rowid or 0)
 
 
-def _scope_clause(column: str, space_ids: Sequence[str] | None) -> tuple[str, list[Any]]:
+def _scope_clause(
+    column: str, space_ids: Sequence[str] | None
+) -> tuple[str, list[Any]]:
     """Scope predicate for the graph entry scope column.
 
     Mirrors the upstream ``memory_scope_sql`` semantics exactly: no scope
@@ -494,9 +496,7 @@ async def _memory_node_ids(
     return node_ids
 
 
-async def _entry_node_ids(
-    store: Any, conn: Any, entry_ids: Sequence[int]
-) -> set[int]:
+async def _entry_node_ids(store: Any, conn: Any, entry_ids: Sequence[int]) -> set[int]:
     """Collect node ids linked to the given entries."""
     node_ids: set[int] = set()
     for entry_batch in _chunked(list(entry_ids), _SQLITE_BATCH_SIZE):
@@ -511,9 +511,7 @@ async def _entry_node_ids(
     return node_ids
 
 
-async def _delete_orphan_nodes(
-    store: Any, conn: Any, node_ids: set[int]
-) -> None:
+async def _delete_orphan_nodes(store: Any, conn: Any, node_ids: set[int]) -> None:
     """Delete the given nodes only when no edge or entry references them."""
     for batch in _chunked(sorted(node_ids), _SQLITE_BATCH_SIZE):
         placeholders = ",".join("?" for _ in batch)
@@ -560,7 +558,9 @@ async def _delete_memory_rows(
         (source_memory_id,),
     )
     entry_ids = [int(row[0]) for row in rows]
-    candidate_node_ids = await _memory_node_ids(store, conn, source_memory_id, entry_ids)
+    candidate_node_ids = await _memory_node_ids(
+        store, conn, source_memory_id, entry_ids
+    )
 
     for entry_batch in _chunked(entry_ids, _SQLITE_BATCH_SIZE):
         placeholders = ",".join("?" for _ in entry_batch)
@@ -638,9 +638,7 @@ async def _node_hub_factors(
         (*unique_ids, *unique_ids),
     )
     degrees = {int(row[0]): int(row[1]) for row in rows}
-    raw = {
-        node_id: _hub_penalty(degrees.get(node_id, 0)) for node_id in unique_ids
-    }
+    raw = {node_id: _hub_penalty(degrees.get(node_id, 0)) for node_id in unique_ids}
     peak = max(raw.values())
     return {node_id: value / peak for node_id, value in raw.items()}
 
@@ -697,9 +695,7 @@ async def search_entries_by_fts(
     hits: list[dict[str, Any]] = []
     for row in rows:
         normalized = (
-            1.0
-            if score_range == 0
-            else (max_score - float(row[6])) / score_range
+            1.0 if score_range == 0 else (max_score - float(row[6])) / score_range
         )
         hits.append(
             {
@@ -731,9 +727,7 @@ async def search_node_ids_by_tokens(
 
     conn = _read_conn(store, tx)
     archived_filter = (
-        _NODE_ARCHIVE_FILTER_SQL
-        if await _documents_table_exists(store, conn)
-        else ""
+        _NODE_ARCHIVE_FILTER_SQL if await _documents_table_exists(store, conn) else ""
     )
     single_batch = len(normalized_tokens) <= _NODE_TOKEN_QUERY_BATCH_SIZE
     rows_by_id: dict[int, tuple] = {}

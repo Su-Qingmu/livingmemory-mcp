@@ -1,4 +1,5 @@
 """W2b1: the write side now stores atoms and source messages too."""
+
 from __future__ import annotations
 
 import pytest
@@ -48,7 +49,7 @@ async def test_write_persists_atoms_with_the_upstream_ttl(service):
 @pytest.mark.asyncio
 async def test_write_persists_one_atom_fts_row_per_atom(service):
     ctx = make_ctx()
-    result = await service.writer.write(
+    await service.writer.write(
         ctx,
         MemoryWrite(
             text="带原子的记忆",

@@ -13,6 +13,7 @@ Route isolation is upstream's ``search_route`` helper: an ordinary failure
 in one route degrades that route instead of failing the request, while
 cancellation propagates.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -284,9 +285,7 @@ class HybridRetriever:
         if not bm25_results and not vector_results:
             return []
         if self.fusion_mode == "rrf":
-            fused_results = self.rrf_fusion.fuse(
-                bm25_results, vector_results, top_k=k
-            )
+            fused_results = self.rrf_fusion.fuse(bm25_results, vector_results, top_k=k)
         else:
             fused_results = self.rrf_fusion.fuse_scores(
                 bm25_results,
@@ -407,9 +406,7 @@ class HybridRetriever:
         results.sort(key=lambda result: result.final_score, reverse=True)
         return results
 
-    def _apply_mmr(
-        self, results: list[HybridResult], k: int
-    ) -> list[HybridResult]:
+    def _apply_mmr(self, results: list[HybridResult], k: int) -> list[HybridResult]:
         """
         最大边际相关性（MMR）去重，避免多条语义重复的记忆占据 Top-K。
 

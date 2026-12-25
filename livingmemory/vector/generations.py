@@ -5,12 +5,14 @@ port (freeze amendment A1).  This module never imports sqlite3/aiosqlite and
 never opens a database connection itself; it only coordinates the six frozen
 generation methods and the on-disk index artefacts in data_dir/faiss/.
 """
+
 from __future__ import annotations
 
 import hashlib
 import os
 import time
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 from livingmemory.ports.errors import InvalidRequestError
 from livingmemory.ports.types import IndexMetadata
@@ -18,7 +20,7 @@ from livingmemory.ports.types import IndexMetadata
 
 def compute_fingerprint(model: str, dimension: int, index_version: str) -> str:
     """Frozen ADR-017 fingerprint: sha256(model:dim:version) truncated to 16."""
-    material = "%s:%d:%s" % (model, int(dimension), index_version)
+    material = f"{model}:{int(dimension):d}:{index_version}"
     return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
 
 
@@ -38,7 +40,9 @@ class GenerationManager:
         self._index_dir = index_dir
 
     # -- metadata construction ----------------------------------------------
-    def build_metadata(self, *, model: str, dimension: int, index_version: str) -> IndexMetadata:
+    def build_metadata(
+        self, *, model: str, dimension: int, index_version: str
+    ) -> IndexMetadata:
         return IndexMetadata(
             embedding_model=str(model),
             dimension=int(dimension),
@@ -100,12 +104,14 @@ class GenerationManager:
 
     # -- index artefacts ------------------------------------------------------
     def final_path(self, generation: int) -> str:
-        return os.path.join(self._index_dir, "index-%d.index" % int(generation))
+        return os.path.join(self._index_dir, f"index-{int(generation):d}.index")
 
     def building_path(self, generation: int) -> str:
-        return os.path.join(self._index_dir, "building-%d.index" % int(generation))
+        return os.path.join(self._index_dir, f"building-{int(generation):d}.index")
 
-    async def remove_files(self, generation: int, *, include_final: bool = False) -> None:
+    async def remove_files(
+        self, generation: int, *, include_final: bool = False
+    ) -> None:
         candidates = [
             self.building_path(generation),
             self.building_path(generation) + ".writing",

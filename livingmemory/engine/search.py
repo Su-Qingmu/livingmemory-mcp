@@ -13,15 +13,16 @@ Port (W2a, ADR-025 §7).  The engine reads through the frozen ports only:
 The graph route is not wired yet (W2b): asking for it explicitly raises
 CapabilityUnavailableError instead of silently returning nothing.
 """
+
 from __future__ import annotations
 
 import base64
 import binascii
 import json
 import math
-import time
+from collections.abc import Sequence
 from dataclasses import replace
-from typing import Any, Sequence
+from typing import Any
 
 from livingmemory.logging import logger
 from livingmemory.ports.context import RequestContext
@@ -37,7 +38,6 @@ from livingmemory.ports.types import (
     MemoryHit,
     MemoryPage,
     MemoryStats,
-    MemoryWrite,
     SearchResult,
     SearchSpec,
 )
@@ -124,7 +124,11 @@ class MemorySearch:
 
     async def search(self, ctx: RequestContext, spec: SearchSpec) -> SearchResult:
         """Run the configured retrieval stack (BM25 / vector / hybrid / recent)."""
-        if isinstance(spec.k, bool) or not isinstance(spec.k, int) or not 1 <= spec.k <= 100:
+        if (
+            isinstance(spec.k, bool)
+            or not isinstance(spec.k, int)
+            or not 1 <= spec.k <= 100
+        ):
             raise InvalidRequestError("k must be an integer within [1, 100]")
         routes = tuple(spec.routes or ("hybrid",))
         for route in routes:
@@ -135,7 +139,9 @@ class MemorySearch:
                 "the graph route is not wired (no graph retriever configured)"
             )
         if set(routes) & _QUERY_ROUTES and not (spec.query or "").strip():
-            raise InvalidRequestError("query must be a non-empty string for query routes")
+            raise InvalidRequestError(
+                "query must be a non-empty string for query routes"
+            )
 
         spaces = ctx.resolve_read_spaces(spec.space_ids)
         if not spaces:
@@ -277,7 +283,9 @@ class MemorySearch:
         # -- filters that do not change the ranking ---------------------------
         if spec.exclude_ids:
             excluded = set(spec.exclude_ids)
-            candidates = [item for item in candidates if item[0].memory_id not in excluded]
+            candidates = [
+                item for item in candidates if item[0].memory_id not in excluded
+            ]
         if spec.min_similarity is not None:
             candidates = [
                 item
@@ -397,7 +405,11 @@ class MemorySearch:
         statuses: Sequence[str] = ("active",),
     ) -> MemoryPage:
         """Cursor-paginated listing, newest first; limit 1..100."""
-        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or not 1 <= limit <= 100
+        ):
             raise InvalidRequestError("limit must be an integer within [1, 100]")
         spaces = ctx.resolve_read_spaces(space_ids)
         if not spaces:
@@ -524,7 +536,11 @@ class MemoryRecall:
         track_access: bool = False,
     ) -> SearchResult:
         """Newest-first chronological read (limit 1..20, scores are None)."""
-        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 20:
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, int)
+            or not 1 <= limit <= 20
+        ):
             raise InvalidRequestError("limit must be an integer within [1, 20]")
         page = await self.search.list(ctx, space_ids=space_ids, limit=limit)
         return SearchResult(

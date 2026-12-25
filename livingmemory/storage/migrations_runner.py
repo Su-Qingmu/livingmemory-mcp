@@ -11,6 +11,7 @@ Contract (M1 freeze):
 * the migration tool never writes to a database it was not pointed at - the
   legacy plugin source database stays read-only elsewhere.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -86,7 +87,11 @@ async def current_schema_version(db: aiosqlite.Connection) -> int:
     cursor = await db.execute("SELECT COALESCE(MAX(version), 0) FROM lm_schema_version")
     version_row = await cursor.fetchone()
     await cursor.close()
-    return int(version_row[0]) if version_row is not None and version_row[0] is not None else 0
+    return (
+        int(version_row[0])
+        if version_row is not None and version_row[0] is not None
+        else 0
+    )
 
 
 async def _verify_applied_checksums(db: aiosqlite.Connection) -> bool:

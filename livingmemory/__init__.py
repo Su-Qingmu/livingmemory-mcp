@@ -9,6 +9,7 @@ contract exists here:
 Implementations arrive under `livingmemory.storage` (W1) and
 `livingmemory.core` (W2, gated on the port freeze).
 """
+
 from __future__ import annotations
 
 __all__ = ["__version__"]

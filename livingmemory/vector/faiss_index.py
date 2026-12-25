@@ -19,13 +19,15 @@ after the in-memory change.  Generation metadata is written through the
 DocumentStore port and the caller's tx handle is forwarded.  A failed vector
 update never rolls back a committed document - reconcile repairs afterwards.
 """
+
 from __future__ import annotations
 
 import asyncio
 import os
 import tempfile
 import time
-from typing import Any, AsyncIterator, Callable, Iterable, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
+from typing import Any
 
 from livingmemory.ports.context import TxHandle
 from livingmemory.ports.errors import (
@@ -72,14 +74,16 @@ def _is_int(value: object) -> bool:
 
 def _chunks(items: list, size: int):
     for start in range(0, len(items), size):
-        yield items[start:start + size]
+        yield items[start : start + size]
 
 
 def _write_index_atomic(index: Any, path: str) -> None:
     """Write the index to a same-directory temp file, then os.replace."""
     dirname = os.path.dirname(path) or "."
     os.makedirs(dirname, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(prefix=".lm_faiss_", suffix=".index.tmp", dir=dirname)
+    fd, tmp_path = tempfile.mkstemp(
+        prefix=".lm_faiss_", suffix=".index.tmp", dir=dirname
+    )
     os.close(fd)
     try:
         _faiss.write_index(index, tmp_path)
@@ -98,7 +102,9 @@ def _read_index(path: str) -> Any:
 
 def _check_pair(pair: Any) -> tuple[int, str]:
     if not isinstance(pair, (tuple, list)) or len(pair) != 2:
-        raise InvalidRequestError("rebuild source items must be (memory_id, text) pairs")
+        raise InvalidRequestError(
+            "rebuild source items must be (memory_id, text) pairs"
+        )
     memory_id, text = pair
     if not _is_int(memory_id) or memory_id <= 0:
         raise InvalidRequestError("memory ids must be positive integers")
@@ -168,7 +174,10 @@ class FaissVectorIndex:
             expected_fp = compute_fingerprint(
                 self._provider.model, dimension, self._index_version
             )
-            if active.fingerprint != expected_fp or active.version != self._index_version:
+            if (
+                active.fingerprint != expected_fp
+                or active.version != self._index_version
+            ):
                 raise DataIntegrityError(
                     "active generation fingerprint mismatch: persisted index belongs to a different embedding space"
                 )
@@ -273,9 +282,7 @@ class FaissVectorIndex:
 
     def _check_k(self, k: int) -> int:
         if not _is_int(k) or not (K_MIN <= k <= K_MAX):
-            raise InvalidRequestError(
-                "k must be an integer in [%d, %d]" % (K_MIN, K_MAX)
-            )
+            raise InvalidRequestError(f"k must be an integer in [{K_MIN:d}, {K_MAX:d}]")
         return int(k)
 
     def _check_allowed(self, allowed_ids: Any) -> set[int] | None:
@@ -284,7 +291,9 @@ class FaissVectorIndex:
         try:
             values = set(allowed_ids)
         except TypeError as exc:
-            raise InvalidRequestError("allowed_ids must be a set of memory ids") from exc
+            raise InvalidRequestError(
+                "allowed_ids must be a set of memory ids"
+            ) from exc
         checked: set[int] = set()
         for value in values:
             if not _is_int(value) or value <= 0:
@@ -301,12 +310,14 @@ class FaissVectorIndex:
             raise InvalidRequestError(caller + " must be numeric") from exc
         if arr.ndim == 1:
             arr = arr.reshape(1, -1)
-        if arr.ndim != 2 or (expected_rows is not None and arr.shape[0] != expected_rows):
+        if arr.ndim != 2 or (
+            expected_rows is not None and arr.shape[0] != expected_rows
+        ):
             raise InvalidRequestError(caller + " count mismatch")
         if arr.shape[1] != self._dimension:
             raise InvalidRequestError(
-                "vector dimension mismatch: expected %d, got %d"
-                % (self._dimension, int(arr.shape[1]))
+                f"vector dimension mismatch: expected {self._dimension:d}, "
+                f"got {int(arr.shape[1]):d}"
             )
         if not _np.isfinite(arr).all():
             raise InvalidRequestError(caller + " contain non-finite values")
@@ -326,10 +337,16 @@ class FaissVectorIndex:
         try:
             arr = _np.asarray(rows, dtype=_np.float32)
         except (TypeError, ValueError) as exc:
-            raise DataIntegrityError("embedding provider sent non-numeric vectors") from exc
-        if arr.ndim != 2 or arr.shape[0] != expected_count or arr.shape[1] != self._dimension:
             raise DataIntegrityError(
-                "embedding dimension mismatch: expected %d" % self._dimension
+                "embedding provider sent non-numeric vectors"
+            ) from exc
+        if (
+            arr.ndim != 2
+            or arr.shape[0] != expected_count
+            or arr.shape[1] != self._dimension
+        ):
+            raise DataIntegrityError(
+                f"embedding dimension mismatch: expected {self._dimension:d}"
             )
         if not _np.isfinite(arr).all():
             raise DataIntegrityError("embedding provider sent non-finite vectors")
@@ -368,7 +385,9 @@ class FaissVectorIndex:
             await self._touch_generation(tx=tx)
             await self._persist_active()
 
-    async def remove(self, memory_ids: Sequence[int], *, tx: TxHandle | None = None) -> None:
+    async def remove(
+        self, memory_ids: Sequence[int], *, tx: TxHandle | None = None
+    ) -> None:
         """Remove ids from the index; unknown ids are ignored (idempotent)."""
         self._ensure_open()
         if not self._enabled:
@@ -430,7 +449,9 @@ class FaissVectorIndex:
         self._ensure_open()
         self._ensure_enabled()
         kk = self._check_k(k)
-        query = self._as_vector_matrix([query_vector], expected_rows=1, caller="query vector")
+        query = self._as_vector_matrix(
+            [query_vector], expected_rows=1, caller="query vector"
+        )
         allowed = self._check_allowed(allowed_ids)
         if self._index is None or self._current_count() == 0:
             return []
@@ -458,7 +479,9 @@ class FaissVectorIndex:
     @staticmethod
     def _hit(distance: float, memory_id: int) -> VectorHit:
         similarity = 1.0 - float(distance) / 2.0
-        return VectorHit(memory_id=memory_id, score=similarity, distance=float(distance))
+        return VectorHit(
+            memory_id=memory_id, score=similarity, distance=float(distance)
+        )
 
     def _hits(self, distances: Any, labels: Any) -> list[VectorHit]:
         out: list[VectorHit] = []
@@ -477,7 +500,9 @@ class FaissVectorIndex:
             except Exception:
                 return None
 
-    def _search_flat(self, query: Any, k: int, allowed: set[int] | None) -> list[VectorHit]:
+    def _search_flat(
+        self, query: Any, k: int, allowed: set[int] | None
+    ) -> list[VectorHit]:
         ntotal = self._current_count()
         if allowed is None:
             distances, labels = self._index.search(query, min(k, ntotal))
@@ -488,7 +513,9 @@ class FaissVectorIndex:
             if selector is not None:
                 try:
                     params = _faiss.SearchParameters(sel=selector)
-                    distances, labels = self._index.search(query, min(k, ntotal), params=params)
+                    distances, labels = self._index.search(
+                        query, min(k, ntotal), params=params
+                    )
                     return self._hits(distances, labels)
                 except Exception:
                     pass  # selector/params unsupported -> widened fallback below
@@ -581,7 +608,9 @@ class FaissVectorIndex:
         merged: dict[int, str] = dict(pairs)
         return sorted(merged.items())
 
-    async def _rebuild_locked(self, items, embed, batch_size, resume, on_progress, started) -> RebuildReport:
+    async def _rebuild_locked(
+        self, items, embed, batch_size, resume, on_progress, started
+    ) -> RebuildReport:
         fingerprint = compute_fingerprint(
             self._provider.model, self._dimension, self._index_version
         )
@@ -613,7 +642,10 @@ class FaissVectorIndex:
             resumed_dto = cursor_to_dto(cursor)
         else:
             await self._generations.touch(
-                generation, built_count=processed, total_count=total, last_memory_id=last_memory_id
+                generation,
+                built_count=processed,
+                total_count=total,
+                last_memory_id=last_memory_id,
             )
 
         remaining = [pair for pair in items if pair[0] > last_memory_id]
@@ -634,8 +666,8 @@ class FaissVectorIndex:
             except Exception as exc:
                 await self._abort_resumable(generation, exc)
                 raise TransientError(
-                    "vector rebuild interrupted at batch cursor %d (%s)"
-                    % (batch[-1][0], exc.__class__.__name__)
+                    f"vector rebuild interrupted at batch cursor {batch[-1][0]:d} "
+                    f"({exc.__class__.__name__})"
                 ) from exc
             ids = [memory_id for memory_id, _ in batch]
             shadow.add_with_ids(arr, _np.asarray(ids, dtype=_np.int64))
@@ -693,13 +725,17 @@ class FaissVectorIndex:
             error=None,
         )
 
-    async def _try_resume(self, building, fingerprint: str, items) -> tuple[int, Any, RebuildCursor] | None:
+    async def _try_resume(
+        self, building, fingerprint: str, items
+    ) -> tuple[int, Any, RebuildCursor] | None:
         cursor = self._checkpoints.load()
         if cursor is None or cursor.generation != int(building.generation):
             return None
         if cursor.fingerprint != fingerprint or cursor.total != len(items):
             return None  # source changed between runs -> rebuild fresh
-        path = cursor.vectors_file or self._generations.building_path(building.generation)
+        path = cursor.vectors_file or self._generations.building_path(
+            building.generation
+        )
         if not os.path.exists(path):
             return None
         try:
@@ -716,7 +752,8 @@ class FaissVectorIndex:
         rows = await self._generations.list(states=("building",))
         for row in rows:
             await self._generations.fail(
-                row.generation, RuntimeError("building generation superseded by a new rebuild")
+                row.generation,
+                RuntimeError("building generation superseded by a new rebuild"),
             )
             await self._generations.remove_files(row.generation)
             cp = self._checkpoints.load()
@@ -746,20 +783,22 @@ class FaissVectorIndex:
             raise InvalidRequestError("generation must be a positive integer")
         meta = await self._generations.get(generation)
         if meta is None:
-            raise InvalidRequestError("unknown vector generation %d" % generation)
+            raise InvalidRequestError(f"unknown vector generation {generation:d}")
         if meta.state != "building":
             raise ConflictError(
-                "generation %d is %r; only building generations can be activated"
-                % (generation, meta.state)
+                f"generation {generation:d} is {meta.state!r}; only building "
+                "generations can be activated"
             )
         building_path = self._generations.building_path(generation)
         if not os.path.exists(building_path):
             raise DataIntegrityError(
-                "shadow index file of generation %d is missing" % generation
+                f"shadow index file of generation {generation:d} is missing"
             )
         shadow = await asyncio.to_thread(_read_index, building_path)
         if int(getattr(shadow, "d", -1)) != self._dimension:
-            raise DataIntegrityError("persisted index dimension does not match provider dimension")
+            raise DataIntegrityError(
+                "persisted index dimension does not match provider dimension"
+            )
         async with self._lock:
             self._ensure_open()
             await asyncio.to_thread(
@@ -773,7 +812,9 @@ class FaissVectorIndex:
             self._index = shadow
             self._active_generation = generation
             await self._generations.touch(
-                generation, built_count=int(shadow.ntotal), vector_updated_at=time.time()
+                generation,
+                built_count=int(shadow.ntotal),
+                vector_updated_at=time.time(),
             )
 
     async def cleanup_generations(self, keep: int = 1) -> int:
@@ -805,9 +846,7 @@ class FaissVectorIndex:
     async def stats(self) -> VectorIndexStats:
         self._ensure_open()
         if not self._enabled:
-            return VectorIndexStats(
-                enabled=False, dimension=self._dimension, count=0
-            )
+            return VectorIndexStats(enabled=False, dimension=self._dimension, count=0)
         meta = await self._generations.get(None)
         persisted = (
             meta is not None
@@ -838,9 +877,15 @@ class FaissVectorIndex:
         expected id is reported missing.
         """
         self._ensure_open()
-        expected = self._check_allowed(expected_ids if expected_ids is not None else set())
+        expected = self._check_allowed(
+            expected_ids if expected_ids is not None else set()
+        )
         if not self._enabled:
-            return {"missing": 0 if expected is None else len(expected), "orphan": 0, "repaired": 0}
+            return {
+                "missing": 0 if expected is None else len(expected),
+                "orphan": 0,
+                "repaired": 0,
+            }
         actual = expected or set()
         current = self._index_ids()
         missing = actual - current

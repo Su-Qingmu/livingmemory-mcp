@@ -5,6 +5,7 @@ breaking are copied unchanged (ADR-025 §3).  Only the result dataclasses are
 re-declared here so the module does not depend on the upstream retriever
 types.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass

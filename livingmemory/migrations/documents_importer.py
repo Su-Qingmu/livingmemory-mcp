@@ -25,13 +25,15 @@ Responsibilities
    update_fields; unresolvable references are nulled with the original value
    preserved in metadata and counted as dangling.
 """
+
 from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Iterator, Sequence
+from typing import Any
 
 from livingmemory.ports.errors import InvalidRequestError, PortError
 from livingmemory.ports.types import DocumentQuery, MemoryDoc
@@ -158,7 +160,9 @@ def convert_row(row: LegacyDocumentRow) -> ConversionResult:
         except json.JSONDecodeError:
             metadata_unparsable = True
 
-    leftover: dict[str, Any] = {k: v for k, v in metadata.items() if k not in PROMOTED_KEYS}
+    leftover: dict[str, Any] = {
+        k: v for k, v in metadata.items() if k not in PROMOTED_KEYS
+    }
     if metadata_unparsable:
         leftover["metadata_unparsable"] = raw_meta
 
@@ -187,7 +191,9 @@ def convert_row(row: LegacyDocumentRow) -> ConversionResult:
     valid_to, _ok11 = _take("valid_to", parse_timestamp)
     observed_at, _ok12 = _take("observed_at", parse_timestamp)
     origin_raw, _ok13 = _take("origin", _as_str)
-    if "origin" in metadata and (origin_raw is None or origin_raw not in _VALID_ORIGINS):
+    if "origin" in metadata and (
+        origin_raw is None or origin_raw not in _VALID_ORIGINS
+    ):
         leftover["origin"] = metadata["origin"]
     source_agent, _ok14 = _take("source_agent", _as_str)
 
@@ -198,7 +204,7 @@ def convert_row(row: LegacyDocumentRow) -> ConversionResult:
     if created is None:
         raise RowConversionError(
             row.id,
-            "unparsable created_at/updated_at: %r / %r" % (row.created_at, row.updated_at),
+            f"unparsable created_at/updated_at: {row.created_at!r} / {row.updated_at!r}",
         )
     updated = parse_timestamp(row.updated_at)
     if updated is None or updated < created:
@@ -208,14 +214,18 @@ def convert_row(row: LegacyDocumentRow) -> ConversionResult:
     doc_id = _as_str(row.doc_id)
     synthesized = doc_id is None
     if synthesized:
-        doc_id = "legacy-%d" % row.id
+        doc_id = f"legacy-{row.id:d}"
 
     # -- status / dual-temporal semantics -------------------------------------
     status: str | None = status_raw if status_raw in _VALID_STATUSES else None
     if status_raw is not None and status_raw not in _VALID_STATUSES:
         leftover["status"] = status_raw
     if status is None:
-        status = "superseded" if (superseded_at is not None or superseded_by is not None) else "active"
+        status = (
+            "superseded"
+            if (superseded_at is not None or superseded_by is not None)
+            else "active"
+        )
 
     doc = MemoryDoc(
         doc_id=doc_id,
@@ -233,8 +243,8 @@ def convert_row(row: LegacyDocumentRow) -> ConversionResult:
         superseded_at=superseded_at,
         valid_from=valid_from,  # not inferable from legacy -> usually None
         valid_to=valid_to,
-        tx_from=created,     # ADR-019: tx_from := legacy created_at
-        tx_to=superseded_at, # ADR-019: tx_to := superseded_at (or NULL)
+        tx_from=created,  # ADR-019: tx_from := legacy created_at
+        tx_to=superseded_at,  # ADR-019: tx_to := superseded_at (or NULL)
         observed_at=observed_at,
         origin=origin_raw if origin_raw in _VALID_ORIGINS else None,
         source_agent=source_agent,
@@ -245,7 +255,9 @@ def convert_row(row: LegacyDocumentRow) -> ConversionResult:
     # Every key left in metadata is by definition a key that could not be
     # promoted to a physical column (unknown semantics or unconvertible value).
     unmapped_keys = tuple(leftover.keys())
-    return ConversionResult(doc=doc, unmapped_keys=unmapped_keys, synthesized_doc_id=synthesized)
+    return ConversionResult(
+        doc=doc, unmapped_keys=unmapped_keys, synthesized_doc_id=synthesized
+    )
 
 
 @dataclass(slots=True)
@@ -302,15 +314,22 @@ class ImportStats:
 class DocumentsImporter:
     """Import legacy document rows through a DocumentStore port instance."""
 
-    def __init__(self, store: Any, *, batch_size: int = 500,
-                 on_error: Callable[[RowError], None] | None = None) -> None:
+    def __init__(
+        self,
+        store: Any,
+        *,
+        batch_size: int = 500,
+        on_error: Callable[[RowError], None] | None = None,
+    ) -> None:
         self._store = store
         self._batch_size = max(1, int(batch_size))
         self._on_error = on_error
 
     # -- helpers --------------------------------------------------------------
     @staticmethod
-    def _iter_batches(rows: Iterable[LegacyDocumentRow], size: int) -> Iterator[list[LegacyDocumentRow]]:
+    def _iter_batches(
+        rows: Iterable[LegacyDocumentRow], size: int
+    ) -> Iterator[list[LegacyDocumentRow]]:
         batch: list[LegacyDocumentRow] = []
         for row in rows:
             batch.append(row)
@@ -335,9 +354,7 @@ class DocumentsImporter:
         """
         existing: dict[str, int] = {}
         legacy_ids: dict[int, int] = {}
-        async for doc in self._store.iterate(
-            DocumentQuery(statuses=ALL_STATUSES)
-        ):
+        async for doc in self._store.iterate(DocumentQuery(statuses=ALL_STATUSES)):
             existing[doc.doc_id] = int(doc.memory_id)
             legacy_id = doc.metadata.get("legacy_memory_id")
             if isinstance(legacy_id, int) and not isinstance(legacy_id, bool):
@@ -349,7 +366,9 @@ class DocumentsImporter:
         if self._on_error is not None:
             self._on_error(err)
 
-    async def _upsert_batch(self, docs: list[MemoryDoc], stats: ImportStats) -> list[int]:
+    async def _upsert_batch(
+        self, docs: list[MemoryDoc], stats: ImportStats
+    ) -> list[int]:
         """upsert_many; on a batch-level port failure retry per row for exact errors."""
         try:
             ids = await self._store.upsert_many(docs)
@@ -366,10 +385,14 @@ class DocumentsImporter:
                     ids.append(-1)
                     stats.failed += 1
                     legacy_id = int(d.metadata.get("legacy_memory_id", -1))
-                    self._record(stats, RowError(
-                        legacy_id=legacy_id, doc_id=d.doc_id,
-                        reason="store upsert failed: %s" % type(exc).__name__,
-                    ))
+                    self._record(
+                        stats,
+                        RowError(
+                            legacy_id=legacy_id,
+                            doc_id=d.doc_id,
+                            reason=f"store upsert failed: {type(exc).__name__}",
+                        ),
+                    )
             return ids
 
     async def _remap_supersede_chain(
@@ -392,31 +415,49 @@ class DocumentsImporter:
                 try:
                     await self._store.update_fields(
                         memory_id,
-                        {"superseded_by": None, "metadata": {"legacy_superseded_by": raw}},
+                        {
+                            "superseded_by": None,
+                            "metadata": {"legacy_superseded_by": raw},
+                        },
                     )
                 except PortError as exc:
                     stats.remap_failed += 1
-                    self._record(stats, RowError(
-                        legacy_id=legacy_id, doc_id=snapshot.doc_id,
-                        reason="chain null-out failed: %s" % type(exc).__name__,
-                    ))
+                    self._record(
+                        stats,
+                        RowError(
+                            legacy_id=legacy_id,
+                            doc_id=snapshot.doc_id,
+                            reason=f"chain null-out failed: {type(exc).__name__}",
+                        ),
+                    )
                 continue
             try:
-                await self._store.update_fields(memory_id, {"superseded_by": target_new})
+                await self._store.update_fields(
+                    memory_id, {"superseded_by": target_new}
+                )
                 stats.superseded_by_remapped += 1
             except InvalidRequestError:
                 # store whitelist rejects superseded_by: keep the legacy value.
                 stats.remap_failed += 1
             except PortError as exc:
                 stats.remap_failed += 1
-                self._record(stats, RowError(
-                    legacy_id=legacy_id, doc_id=snapshot.doc_id,
-                    reason="chain remap failed: %s" % type(exc).__name__,
-                ))
+                self._record(
+                    stats,
+                    RowError(
+                        legacy_id=legacy_id,
+                        doc_id=snapshot.doc_id,
+                        reason=f"chain remap failed: {type(exc).__name__}",
+                    ),
+                )
 
     # -- main entry -------------------------------------------------------------
-    async def run(self, rows: Iterable[LegacyDocumentRow], *, resume: bool = False,
-                  source_count: int | None = None) -> ImportStats:
+    async def run(
+        self,
+        rows: Iterable[LegacyDocumentRow],
+        *,
+        resume: bool = False,
+        source_count: int | None = None,
+    ) -> ImportStats:
         """Import rows through the port.
 
         resume=True makes the run idempotent by doc_id: rows already present
@@ -442,7 +483,10 @@ class DocumentsImporter:
                     result = convert_row(row)
                 except RowConversionError as exc:
                     stats.failed += 1
-                    self._record(stats, RowError(legacy_id=row.id, doc_id=None, reason=exc.reason))
+                    self._record(
+                        stats,
+                        RowError(legacy_id=row.id, doc_id=None, reason=exc.reason),
+                    )
                     continue
 
                 stats.unmapped_metadata_keys.update(result.unmapped_keys)
@@ -482,7 +526,11 @@ class DocumentsImporter:
                     stats.tx_from_inferred += 1
                 if doc.tx_to is not None:
                     stats.tx_to_inferred += 1
-                if doc.valid_from is not None or doc.valid_to is not None or doc.observed_at is not None:
+                if (
+                    doc.valid_from is not None
+                    or doc.valid_to is not None
+                    or doc.observed_at is not None
+                ):
                     stats.valid_inferred += 1
 
             if not docs:
@@ -493,7 +541,9 @@ class DocumentsImporter:
                     continue
                 id_map[int(row.id)] = mid
                 if doc.superseded_by is not None:
-                    pending_remap.append((int(row.id), mid, int(doc.superseded_by), doc))
+                    pending_remap.append(
+                        (int(row.id), mid, int(doc.superseded_by), doc)
+                    )
 
         await self._remap_supersede_chain(pending_remap, id_map, stats)
         stats.id_map = dict(id_map)

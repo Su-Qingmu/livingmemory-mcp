@@ -1,4 +1,5 @@
 """Rebuild generations, checkpoint/resume, idempotency and fingerprint tests."""
+
 from __future__ import annotations
 
 import shutil
@@ -57,10 +58,14 @@ class CountingProvider:
 
 
 @pytest.mark.asyncio
-async def test_rebuild_builds_active_generation_with_progress(vector_index, provider, store, data_dir):
+async def test_rebuild_builds_active_generation_with_progress(
+    vector_index, provider, store, data_dir
+):
     progress = []
     report = await vector_index.rebuild(
-        ITEMS, batch_size=2, on_progress=lambda done, total: progress.append((done, total))
+        ITEMS,
+        batch_size=2,
+        on_progress=lambda done, total: progress.append((done, total)),
     )
     assert report.completed is True
     assert report.processed == 5
@@ -100,8 +105,8 @@ async def test_rebuild_builds_active_generation_with_progress(vector_index, prov
     assert row["error"] is None
 
     faiss_dir = data_dir / "faiss"
-    assert (faiss_dir / ("index-%d.index" % report.generation)).is_file()
-    assert not (faiss_dir / ("building-%d.index" % report.generation)).exists()
+    assert (faiss_dir / (f"index-{report.generation:d}.index")).is_file()
+    assert not (faiss_dir / (f"building-{report.generation:d}.index")).exists()
     assert not (faiss_dir / "rebuild-checkpoint.json").exists()
 
     for memory_id, text in ITEMS:
@@ -175,23 +180,25 @@ async def test_repeated_rebuild_is_idempotent_and_retires_old_generations(
     assert store.row(first.generation)["state"] == "retired"
 
     faiss_dir = data_dir / "faiss"
-    assert (faiss_dir / ("index-%d.index" % first.generation)).is_file()
-    assert (faiss_dir / ("index-%d.index" % second.generation)).is_file()
-    assert (faiss_dir / ("index-%d.index" % third.generation)).is_file()
+    assert (faiss_dir / (f"index-{first.generation:d}.index")).is_file()
+    assert (faiss_dir / (f"index-{second.generation:d}.index")).is_file()
+    assert (faiss_dir / (f"index-{third.generation:d}.index")).is_file()
 
     deleted = await vector_index.cleanup_generations(keep=1)
     assert deleted == 1
     assert first.generation not in store.states()
     assert store.row(second.generation)["state"] == "retired"
     assert store.row(third.generation)["state"] == "active"
-    assert not (faiss_dir / ("index-%d.index" % first.generation)).exists()
-    assert (faiss_dir / ("index-%d.index" % second.generation)).is_file()
-    assert (faiss_dir / ("index-%d.index" % third.generation)).is_file()
+    assert not (faiss_dir / (f"index-{first.generation:d}.index")).exists()
+    assert (faiss_dir / (f"index-{second.generation:d}.index")).is_file()
+    assert (faiss_dir / (f"index-{third.generation:d}.index")).is_file()
     assert await vector_index.cleanup_generations(keep=1) == 0
 
 
 @pytest.mark.asyncio
-async def test_rebuild_interrupt_and_resume_same_instance(vector_index, provider, store):
+async def test_rebuild_interrupt_and_resume_same_instance(
+    vector_index, provider, store
+):
     calls = []
     state = {"fail": True}
 
@@ -214,7 +221,9 @@ async def test_rebuild_interrupt_and_resume_same_instance(vector_index, provider
     assert checkpoint.total == 5
     assert checkpoint.dimension == DIM
     assert checkpoint.embedding_model == provider.model
-    assert checkpoint.fingerprint == compute_fingerprint(provider.model, DIM, "flat-idmap-v1")
+    assert checkpoint.fingerprint == compute_fingerprint(
+        provider.model, DIM, "flat-idmap-v1"
+    )
     generation = checkpoint.generation
 
     row = store.row(generation)
@@ -259,7 +268,7 @@ async def test_rebuild_resume_after_index_restart(make_index, provider, data_dir
     await first_index.close()
 
     faiss_dir = data_dir / "faiss"
-    assert (faiss_dir / ("building-%d.index" % checkpoint.generation)).is_file()
+    assert (faiss_dir / (f"building-{checkpoint.generation:d}.index")).is_file()
     assert (faiss_dir / "rebuild-checkpoint.json").is_file()
     assert counting.calls == [["alpha one", "beta two"], ["gamma three", "delta four"]]
 
@@ -329,7 +338,7 @@ async def test_rebuild_provider_dimension_mismatch_fails_generation(
     assert (await vector_index.stats()).count == 0
 
     faiss_dir = data_dir / "faiss"
-    assert not (faiss_dir / ("building-%d.index" % failed["generation"])).exists()
+    assert not (faiss_dir / (f"building-{failed['generation']:d}.index")).exists()
     assert not (faiss_dir / "rebuild-checkpoint.json").exists()
 
     report = await vector_index.rebuild(ITEMS, batch_size=2)
@@ -361,7 +370,9 @@ async def test_fingerprint_change_after_interruption_starts_new_generation(
     checkpoint = await index_a.checkpoint()
     assert checkpoint is not None
     old_generation = checkpoint.generation
-    assert checkpoint.fingerprint == compute_fingerprint("model-a", DIM, "flat-idmap-v1")
+    assert checkpoint.fingerprint == compute_fingerprint(
+        "model-a", DIM, "flat-idmap-v1"
+    )
     await index_a.close()
 
     index_b = make_index(provider=provider_b)
@@ -386,7 +397,7 @@ async def test_fingerprint_change_after_interruption_starts_new_generation(
         assert old_row["state"] == "failed"
         assert old_row["error"] is not None
         faiss_dir = data_dir / "faiss"
-        assert not (faiss_dir / ("building-%d.index" % old_generation)).exists()
+        assert not (faiss_dir / (f"building-{old_generation:d}.index")).exists()
         assert await index_b.checkpoint() is None
         assert (await index_b.stats()).count == 5
     finally:
@@ -416,7 +427,9 @@ async def test_initialize_persisted_index_dimension_mismatch_raises(
     provider_a = HashingEmbedder(dim=DIM, model="same-model")
     provider_b = HashingEmbedder(dim=32, model="same-model")
     index_a = make_index(provider=provider_a, data_dir_override=dir_a)
-    index_b = make_index(provider=provider_b, store_override=store_b, data_dir_override=dir_b)
+    index_b = make_index(
+        provider=provider_b, store_override=store_b, data_dir_override=dir_b
+    )
     await index_a.initialize()
     await index_b.initialize()
     try:
@@ -457,11 +470,11 @@ async def test_activate_generation_promotes_building_shadow(
     generation = checkpoint.generation
 
     faiss_dir = data_dir / "faiss"
-    assert (faiss_dir / ("building-%d.index" % generation)).is_file()
+    assert (faiss_dir / (f"building-{generation:d}.index")).is_file()
     await vector_index.activate_generation(generation)
     assert await vector_index.checkpoint() is None
-    assert not (faiss_dir / ("building-%d.index" % generation)).exists()
-    assert (faiss_dir / ("index-%d.index" % generation)).is_file()
+    assert not (faiss_dir / (f"building-{generation:d}.index")).exists()
+    assert (faiss_dir / (f"index-{generation:d}.index")).is_file()
     meta = await vector_index.metadata()
     assert meta is not None
     assert meta.generation == generation
@@ -484,7 +497,9 @@ async def test_activate_generation_promotes_building_shadow(
 
 
 @pytest.mark.asyncio
-async def test_activate_generation_missing_shadow_file_raises(vector_index, store, provider):
+async def test_activate_generation_missing_shadow_file_raises(
+    vector_index, store, provider
+):
     dim = provider.get_dim()
     meta = IndexMetadata(
         embedding_model=provider.model,

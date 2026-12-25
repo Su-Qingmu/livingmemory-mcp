@@ -1,4 +1,5 @@
 """W2b2: the graph storage layer (scope filter, pruning, expansion)."""
+
 from __future__ import annotations
 
 import pytest
@@ -84,9 +85,7 @@ async def test_the_scope_filter_hides_the_entries_of_another_space(store):
         ],
     )
 
-    hits = await store.search_graph_entries(
-        '"南通"', limit=10, space_ids=("space-a",)
-    )
+    hits = await store.search_graph_entries('"南通"', limit=10, space_ids=("space-a",))
     assert [hit["entry_id"] for hit in hits] == [1]
     hits_both = await store.search_graph_entries(
         '"南通"', limit=10, space_ids=("space-a", "space-b")

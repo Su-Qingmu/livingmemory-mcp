@@ -8,6 +8,7 @@ lives in a small JSON file next to the index, written atomically
 (tmp + os.replace) after each batch.  This mirrors the upstream metadata_path
 checkpoint in core/validators/index_vector_rebuild.py.
 """
+
 from __future__ import annotations
 
 import json
@@ -67,14 +68,22 @@ class RebuildCheckpointFile:
     def load(self) -> RebuildCursor | None:
         """Return the cursor, or None when absent/corrupt (never raises)."""
         try:
-            with open(self._path, "r", encoding="utf-8") as handle:
+            with open(self._path, encoding="utf-8") as handle:
                 payload = json.load(handle)
         except (OSError, ValueError):
             return None
         required = (
-            "generation", "fingerprint", "embedding_model", "index_version",
-            "dimension", "last_memory_id", "processed", "total",
-            "vector_count", "vectors_file", "updated_at",
+            "generation",
+            "fingerprint",
+            "embedding_model",
+            "index_version",
+            "dimension",
+            "last_memory_id",
+            "processed",
+            "total",
+            "vector_count",
+            "vectors_file",
+            "updated_at",
         )
         if not isinstance(payload, dict) or any(key not in payload for key in required):
             return None

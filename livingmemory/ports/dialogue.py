@@ -26,9 +26,11 @@ skipped_duplicates=n, reflection_enqueued=False.
 Async: coroutine; safe for concurrent calls on different sessions; calls on the
 same session are serialised by the single writer connection.
 """
+
 from __future__ import annotations
 
-from typing import Protocol, Sequence, runtime_checkable
+from collections.abc import Sequence
+from typing import Protocol, runtime_checkable
 
 from .context import RequestContext
 from .types import DialogueMessage, IngestResult, SessionInfo, SessionRef, StoredMessage
@@ -55,7 +57,9 @@ class DialogueIngestionPort(Protocol):
         """
         ...
 
-    async def ensure_session(self, ctx: RequestContext, session: SessionRef) -> SessionInfo:
+    async def ensure_session(
+        self, ctx: RequestContext, session: SessionRef
+    ) -> SessionInfo:
         """Create the session if missing (idempotent) and return its info."""
         ...
 

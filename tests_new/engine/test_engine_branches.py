@@ -1,4 +1,5 @@
 """Engine branch tests: the filters and write paths the closed loop misses (W2a)."""
+
 from __future__ import annotations
 
 import time
@@ -26,7 +27,9 @@ async def test_search_applies_the_time_range(service):
     await service.store.update_fields(
         old.memory_id, {"created_at": time.time() - 86400 * 30}
     )
-    await service.writer.write(ctx, MemoryWrite(text="刚刚写入的记忆内容", space_id="space-a"))
+    await service.writer.write(
+        ctx, MemoryWrite(text="刚刚写入的记忆内容", space_id="space-a")
+    )
 
     result = await service.search.search(
         ctx,
@@ -48,7 +51,9 @@ async def test_search_drops_excluded_ids(service):
     )
     result = await service.search.search(
         ctx,
-        SearchSpec(query="排除", k=5, routes=("bm25",), exclude_ids=(written.memory_id,)),
+        SearchSpec(
+            query="排除", k=5, routes=("bm25",), exclude_ids=(written.memory_id,)
+        ),
     )
     assert written.memory_id not in [hit.memory_id for hit in result.hits]
 
@@ -117,7 +122,9 @@ async def test_stats_reports_the_vector_index_when_enabled(tmp_path):
     await svc.initialize()
     try:
         ctx = make_ctx()
-        await svc.writer.write(ctx, MemoryWrite(text="统计用的记忆", space_id="space-a"))
+        await svc.writer.write(
+            ctx, MemoryWrite(text="统计用的记忆", space_id="space-a")
+        )
         stats = await svc.search.stats(ctx)
         assert stats.vector_enabled is True
         assert stats.vector_count == 1
@@ -151,13 +158,9 @@ async def test_update_rejects_an_out_of_range_importance(service):
         ctx, MemoryWrite(text="范围校验的记忆", space_id="space-a")
     )
     with pytest.raises(InvalidRequestError):
-        await service.writer.update(
-            ctx, written.memory_id, MemoryPatch(importance=1.5)
-        )
+        await service.writer.update(ctx, written.memory_id, MemoryPatch(importance=1.5))
     with pytest.raises(InvalidRequestError):
-        await service.writer.update(
-            ctx, written.memory_id, MemoryPatch(confidence=2.0)
-        )
+        await service.writer.update(ctx, written.memory_id, MemoryPatch(confidence=2.0))
 
 
 @pytest.mark.asyncio
@@ -166,7 +169,9 @@ async def test_update_on_a_superseded_row_needs_reindex(service):
     old = await service.writer.write(
         ctx, MemoryWrite(text="被取代的记忆", space_id="space-a")
     )
-    new = await service.writer.write(ctx, MemoryWrite(text="新记忆", space_id="space-a"))
+    new = await service.writer.write(
+        ctx, MemoryWrite(text="新记忆", space_id="space-a")
+    )
     await service.writer.supersede(ctx, old.memory_id, by_memory_id=new.memory_id)
     with pytest.raises(ConflictError):
         await service.writer.update(

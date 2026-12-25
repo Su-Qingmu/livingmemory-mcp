@@ -16,10 +16,11 @@ The M1/M1.5 scripts prove the *storage* side.  This script proves the
    the hybrid relevance weighting) so a silent algorithm change is caught.
 
 Usage (PowerShell):
-    & '<venv>\Scripts\python.exe' scripts\verify_standalone_w2.py
+    & '<venv>\\Scripts\\python.exe' scripts\verify_standalone_w2.py
 
 Exit code 0 = all checks passed.  Each check prints [PASS]/[FAIL].
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -150,9 +151,13 @@ async def check_closed_loop() -> None:
                 "recall degrades to BM25 without a vector index",
                 f"degraded={result.degraded} vector_status={result.vector_status}",
             )
-            best = next((hit for hit in result.hits if hit.memory_id == written.memory_id), None)
+            best = next(
+                (hit for hit in result.hits if hit.memory_id == written.memory_id), None
+            )
             check(
-                best is not None and best.score is not None and 0.0 <= best.score <= 1.0,
+                best is not None
+                and best.score is not None
+                and 0.0 <= best.score <= 1.0,
                 "recall score is normalised into [0, 1]",
                 f"score={None if best is None else best.score}",
             )
@@ -218,7 +223,8 @@ async def check_closed_loop() -> None:
             after = await service.recall.recall(ctx, "记忆", k=20)
             after_ids = [hit.memory_id for hit in after.hits]
             check(
-                replaced.memory_id not in after_ids and archived.memory_id not in after_ids,
+                replaced.memory_id not in after_ids
+                and archived.memory_id not in after_ids,
                 "superseded and archived rows are not recalled",
                 f"hits={after_ids}",
             )
@@ -235,7 +241,8 @@ async def check_closed_loop() -> None:
                 idempotency_key="w2a-key",
             )
             check(
-                replay.idempotent_replay is True and replay.memory_id == first.memory_id,
+                replay.idempotent_replay is True
+                and replay.memory_id == first.memory_id,
                 "an idempotent replay returns the first result",
             )
         finally:
@@ -277,7 +284,9 @@ def check_algorithm_fidelity() -> None:
         3: 1.0 / (60 + 1 + 1),
     }
     check(
-        all(abs(item.rrf_score - expected_scores[item.doc_id]) < 1e-12 for item in fused),
+        all(
+            abs(item.rrf_score - expected_scores[item.doc_id]) < 1e-12 for item in fused
+        ),
         "RRF rank fusion matches the upstream formula (k=60)",
         f"scores={[(item.doc_id, round(item.rrf_score, 6)) for item in fused]}",
     )
@@ -329,7 +338,11 @@ def check_algorithm_fidelity() -> None:
             bm25_score=0.9,
             vector_score=None,
             content="测试内容",
-            metadata={"importance": 0.8, "create_time": now - 86400.0, "last_access_time": now},
+            metadata={
+                "importance": 0.8,
+                "create_time": now - 86400.0,
+                "last_access_time": now,
+            },
         )
     ]
     weighted = hybrid._apply_weighting(fused_input, now)
@@ -337,9 +350,7 @@ def check_algorithm_fidelity() -> None:
     # a freshly accessed memory decays slower.
     reference_time = max(now - 86400.0, now)
     days_old = max(0.0, (now - reference_time) / 86400)
-    expected_final = (
-        0.5 * 1.0 + 0.25 * 0.8 + 0.25 * math.exp(-0.01 * days_old)
-    )
+    expected_final = 0.5 * 1.0 + 0.25 * 0.8 + 0.25 * math.exp(-0.01 * days_old)
     check(
         abs(weighted[0].final_score - expected_final) < 1e-9,
         "hybrid weighting matches the upstream formula (alpha/beta/gamma + decay)",
@@ -437,7 +448,8 @@ def check_atom_write_set() -> None:
             )
             expected_ttl, expected_decay = compute_ttl(AtomType.FACTUAL, 0.5, 0)
             check(
-                atoms[0].ttl_days == expected_ttl and atoms[0].decay_type == expected_decay,
+                atoms[0].ttl_days == expected_ttl
+                and atoms[0].decay_type == expected_decay,
                 "the atom TTL and decay type follow the upstream computation",
                 f"ttl={atoms[0].ttl_days} decay={atoms[0].decay_type}",
             )
@@ -484,7 +496,8 @@ def check_atom_write_set() -> None:
             documents = asyncio.run(service.store.count(DocumentQuery()))
             health = asyncio.run(service.store.health())
             check(
-                documents == documents_before and health.fts_rows == health_before.fts_rows,
+                documents == documents_before
+                and health.fts_rows == health_before.fts_rows,
                 "an atom failure rolls the document and its FTS row back",
                 f"documents={documents} (before {documents_before}) "
                 f"fts_rows={health.fts_rows} (before {health_before.fts_rows})",
@@ -705,12 +718,7 @@ def check_graph_algorithm_fidelity() -> None:
     results = _asyncio.run(retriever.search("查询", k=5))
     reference_time = max(now - 86400.0, now)
     days_old = max(0.0, (now - reference_time) / 86400)
-    expected = (
-        0.55 * 1.0
-        + 0.2 * 0.8
-        + 0.15 * math.exp(-0.01 * days_old)
-        + 0.1 * 0.7
-    )
+    expected = 0.55 * 1.0 + 0.2 * 0.8 + 0.15 * math.exp(-0.01 * days_old) + 0.1 * 0.7
     check(
         abs(results[0].final_score - expected) < 1e-9,
         "the graph score matches the upstream formula "
@@ -751,7 +759,9 @@ def main() -> int:
     failed = [item for item in RESULTS if not item[0]]
     print()
     print("=== SUMMARY ===")
-    print(f"total={len(RESULTS)} passed={len(RESULTS) - len(failed)} failed={len(failed)}")
+    print(
+        f"total={len(RESULTS)} passed={len(RESULTS) - len(failed)} failed={len(failed)}"
+    )
     for _, name, detail in failed:
         print(f" - FAILED: {name}" + (f" :: {detail}" if detail else ""))
     return 1 if failed else 0

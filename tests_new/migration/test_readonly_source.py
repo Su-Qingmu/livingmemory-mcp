@@ -1,11 +1,8 @@
 """Source read-only guarantees (hard requirement 1)."""
+
 from __future__ import annotations
 
-import asyncio
-
 from livingmemory.migrations.legacy_reader import LegacyDatabaseReader, file_sha256
-
-from tests_new.migration.fakes import FakeDocumentStore
 from tests_new.migration.test_helpers import run_import_of
 
 
@@ -20,7 +17,9 @@ def test_full_run_does_not_modify_source(tmp_path, legacy_db, store_factory):
     before = file_sha256(legacy_db)
     exit_code = run_import_of(legacy_db, target, store_factory)
     assert exit_code == 0
-    assert file_sha256(legacy_db) == before, "source database file must be byte-identical after migration"
+    assert file_sha256(legacy_db) == before, (
+        "source database file must be byte-identical after migration"
+    )
 
 
 def test_resume_run_does_not_modify_source(tmp_path, legacy_db, store_factory):
@@ -32,7 +31,9 @@ def test_resume_run_does_not_modify_source(tmp_path, legacy_db, store_factory):
     assert file_sha256(legacy_db) == before
 
 
-def test_import_does_not_create_wal_sidecars_on_source(tmp_path, legacy_db, store_factory):
+def test_import_does_not_create_wal_sidecars_on_source(
+    tmp_path, legacy_db, store_factory
+):
     target = tmp_path / "new.db"
     run_import_of(legacy_db, target, store_factory)
     assert not (legacy_db.parent / "legacy.db-wal").exists()

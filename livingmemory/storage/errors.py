@@ -10,12 +10,13 @@ Mapping (per the M1 DocumentStore contract):
 
 Messages keep only table/column/error-shape information, never memory text.
 """
+
 from __future__ import annotations
 
 import errno as _errno
+import sqlite3
 
 import aiosqlite
-import sqlite3
 
 from livingmemory.ports.errors import ConflictError, DataIntegrityError, TransientError
 
@@ -49,7 +50,9 @@ def translate_storage_error(exc: BaseException) -> Exception:
 
     if isinstance(exc, sqlite3.IntegrityError):
         if "unique constraint failed: documents.doc_id" in lowered:
-            return ConflictError("document doc_id already exists with different content")
+            return ConflictError(
+                "document doc_id already exists with different content"
+            )
         if "unique constraint failed: vector_index_generations" in lowered:
             return ConflictError("vector generation uniqueness violated: " + message)
         if "unique constraint" in lowered:

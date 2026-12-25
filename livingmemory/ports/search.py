@@ -16,9 +16,11 @@ Async convention: coroutine; concurrency safe; no blocking I/O on the event
 loop (implementations offload SQLite/FAISS work with asyncio.to_thread when it
 can exceed ~10 ms).
 """
+
 from __future__ import annotations
 
-from typing import Protocol, Sequence, runtime_checkable
+from collections.abc import Sequence
+from typing import Protocol, runtime_checkable
 
 from .context import RequestContext
 from .types import MemoryDetail, MemoryPage, MemoryStats, SearchResult, SearchSpec

@@ -49,23 +49,26 @@ FTS rows are synchronised inside the same transaction as the document write
 (no triggers); `rebuild_fts()` rebuilds the whole index from `documents`
 resumably.  Vector rows are NOT touched by this port.
 """
+
 from __future__ import annotations
 
-from typing import (
-    Any,
-    AsyncContextManager,
-    AsyncIterator,
-    Callable,
-    Mapping,
-    Protocol,
-    Sequence,
-    runtime_checkable,
-)
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
+from typing import Any, Protocol, runtime_checkable
 
 from livingmemory.models.graph_models import GraphEdge, GraphEntry, GraphNode
 from livingmemory.models.memory_atom import MemoryAtom
 
 from .context import TxHandle
+from .types import (
+    DocumentQuery,
+    FtsHit,
+    FtsRebuildReport,
+    IndexMetadata,
+    MemoryDoc,
+    SchemaMigrationReport,
+    StorageHealth,
+)
 
 # Tables the migration tool may bulk-import (ADR-023).  These are the ported
 # upstream runtime tables; the frozen core objects (documents, FTS tables,
@@ -93,15 +96,6 @@ PORTABLE_LEGACY_TABLES: frozenset[str] = frozenset(
 PORTABLE_FTS_TABLES: frozenset[str] = frozenset(
     {"memory_atoms_fts", "livingmemory_graph_entries_fts"}
 )
-from .types import (
-    DocumentQuery,
-    FtsHit,
-    FtsRebuildReport,
-    IndexMetadata,
-    MemoryDoc,
-    SchemaMigrationReport,
-    StorageHealth,
-)
 
 
 @runtime_checkable
@@ -124,7 +118,7 @@ class DocumentStore(Protocol):
         """
         ...
 
-    def transaction(self) -> AsyncContextManager[TxHandle]:
+    def transaction(self) -> AbstractAsyncContextManager[TxHandle]:
         """Open the single write transaction (BEGIN IMMEDIATE) - see contract above."""
         ...
 
@@ -139,11 +133,15 @@ class DocumentStore(Protocol):
         """
         ...
 
-    async def upsert_many(self, docs: Sequence[MemoryDoc], *, tx: TxHandle | None = None) -> list[int]:
+    async def upsert_many(
+        self, docs: Sequence[MemoryDoc], *, tx: TxHandle | None = None
+    ) -> list[int]:
         """Batch variant; same atomicity rules (single transaction)."""
         ...
 
-    async def update_fields(self, memory_id: int, fields: dict[str, object], *, tx: TxHandle | None = None) -> bool:
+    async def update_fields(
+        self, memory_id: int, fields: dict[str, object], *, tx: TxHandle | None = None
+    ) -> bool:
         """Targeted column update (physical columns + metadata merge).
 
         Only whitelisted columns may be updated; unknown keys raise
@@ -162,21 +160,28 @@ class DocumentStore(Protocol):
         """Bump access_count/last_access_time (upstream access reinforcement)."""
         ...
 
-    async def delete(self, memory_id: int, *, hard: bool = False, tx: TxHandle | None = None) -> bool:
+    async def delete(
+        self, memory_id: int, *, hard: bool = False, tx: TxHandle | None = None
+    ) -> bool:
         """Soft delete (status="deleted", FTS row removed) or hard delete (row removed)."""
         ...
 
     # -- reads -------------------------------------------------------------
-    async def get(self, memory_id: int, *, tx: TxHandle | None = None) -> MemoryDoc | None:
-        ...
+    async def get(
+        self, memory_id: int, *, tx: TxHandle | None = None
+    ) -> MemoryDoc | None: ...
 
-    async def get_by_doc_id(self, doc_id: str, *, tx: TxHandle | None = None) -> MemoryDoc | None:
-        ...
+    async def get_by_doc_id(
+        self, doc_id: str, *, tx: TxHandle | None = None
+    ) -> MemoryDoc | None: ...
 
-    async def get_many(self, memory_ids: Sequence[int], *, tx: TxHandle | None = None) -> list[MemoryDoc]:
-        ...
+    async def get_many(
+        self, memory_ids: Sequence[int], *, tx: TxHandle | None = None
+    ) -> list[MemoryDoc]: ...
 
-    async def list(self, query: DocumentQuery | None = None, *, tx: TxHandle | None = None) -> list[MemoryDoc]:
+    async def list(
+        self, query: DocumentQuery | None = None, *, tx: TxHandle | None = None
+    ) -> list[MemoryDoc]:
         """Filtered read; `query.limit` caps the result (None = no limit)."""
         ...
 
@@ -189,8 +194,9 @@ class DocumentStore(Protocol):
         """Streaming read ordered by id ASC (rebuild/export paths)."""
         ...
 
-    async def count(self, query: DocumentQuery | None = None, *, tx: TxHandle | None = None) -> int:
-        ...
+    async def count(
+        self, query: DocumentQuery | None = None, *, tx: TxHandle | None = None
+    ) -> int: ...
 
     async def search_fts(
         self,
@@ -231,7 +237,9 @@ class DocumentStore(Protocol):
     # All SQL for vector_index_generations stays in the storage layer; the
     # VectorIndex adapter calls these methods instead of opening its own
     # SQLite connection.
-    async def create_vector_generation(self, meta: IndexMetadata, *, tx: TxHandle | None = None) -> int:
+    async def create_vector_generation(
+        self, meta: IndexMetadata, *, tx: TxHandle | None = None
+    ) -> int:
         """Insert a generation row (state usually "building"); returns generation id.
 
         Raises ConflictError when another "building" row exists for the same
@@ -254,19 +262,27 @@ class DocumentStore(Protocol):
         """Update checkpoint / counters / state of a generation (None = unchanged)."""
         ...
 
-    async def activate_vector_generation(self, generation: int, *, tx: TxHandle | None = None) -> None:
+    async def activate_vector_generation(
+        self, generation: int, *, tx: TxHandle | None = None
+    ) -> None:
         """Atomic switch: previous active -> retired, target -> active (+activated_at)."""
         ...
 
-    async def get_vector_generation(self, generation: int | None = None, *, tx: TxHandle | None = None) -> IndexMetadata | None:
+    async def get_vector_generation(
+        self, generation: int | None = None, *, tx: TxHandle | None = None
+    ) -> IndexMetadata | None:
         """Generation metadata; generation=None returns the active one."""
         ...
 
-    async def list_vector_generations(self, *, states: Sequence[str] | None = None) -> list[IndexMetadata]:
+    async def list_vector_generations(
+        self, *, states: Sequence[str] | None = None
+    ) -> list[IndexMetadata]:
         """All generations (optionally filtered by state), newest first."""
         ...
 
-    async def delete_vector_generation(self, generation: int, *, tx: TxHandle | None = None) -> bool:
+    async def delete_vector_generation(
+        self, generation: int, *, tx: TxHandle | None = None
+    ) -> bool:
         """Delete a retired/failed generation row (active rows are refused -> ConflictError)."""
         ...
 

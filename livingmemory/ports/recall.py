@@ -22,9 +22,11 @@ its failure MUST NOT fail the recall (log and continue).
 Async convention: coroutine; concurrency safe; cancellation must not leave a
 transaction open; the port never swallows asyncio.CancelledError.
 """
+
 from __future__ import annotations
 
-from typing import Protocol, Sequence, runtime_checkable
+from collections.abc import Sequence
+from typing import Protocol, runtime_checkable
 
 from .context import RequestContext
 from .types import SearchResult

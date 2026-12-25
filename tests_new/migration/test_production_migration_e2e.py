@@ -23,6 +23,7 @@ real store a legacy database with superseded documents was reported as
 "missing in target" and failed its own --validate gate even though every
 row had been migrated.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -70,9 +71,12 @@ def _migrate(
 
     code = migrate_main(
         [
-            "--source", str(legacy),
-            "--target", str(target),
-            "--report", str(report_path),
+            "--source",
+            str(legacy),
+            "--target",
+            str(target),
+            "--report",
+            str(report_path),
             "--validate",
             *extra,
         ]
@@ -82,21 +86,21 @@ def _migrate(
 
 
 def _table_columns(conn, table: str) -> list[str]:
-    rows = conn.execute('PRAGMA table_info("%s")' % table).fetchall()
+    rows = conn.execute(f'PRAGMA table_info("{table}")').fetchall()
     return [str(row[1]) for row in rows]
 
 
 def _table_pk(conn, table: str) -> list[str]:
-    rows = conn.execute('PRAGMA table_info("%s")' % table).fetchall()
+    rows = conn.execute(f'PRAGMA table_info("{table}")').fetchall()
     ordered = sorted((row[5], row[1]) for row in rows if row[5])
     return [name for _order, name in ordered]
 
 
 def _rows_by_pk(conn, table: str, columns: list[str], pk: list[str]) -> dict:
-    selected = ", ".join('"%s"' % name for name in columns)
-    sql = 'SELECT %s FROM "%s"' % (selected, table)
+    selected = ", ".join(f'"{name}"' for name in columns)
+    sql = f'SELECT {selected} FROM "{table}"'
     if pk:
-        sql += " ORDER BY " + ", ".join('"%s"' % name for name in pk)
+        sql += " ORDER BY " + ", ".join(f'"{name}"' for name in pk)
     rows: dict[tuple, list] = {}
     for row in conn.execute(sql):
         key = tuple(row[columns.index(name)] for name in pk)
@@ -113,12 +117,14 @@ def _cell_differences(source, target, tables) -> list[tuple]:
         source_rows = _rows_by_pk(source, table, columns, pk)
         target_rows = _rows_by_pk(target, table, columns, pk)
         if set(source_rows) != set(target_rows):
-            differences.append((
-                table,
-                "<primary key set>",
-                sorted(set(source_rows) - set(target_rows)),
-                sorted(set(target_rows) - set(source_rows)),
-            ))
+            differences.append(
+                (
+                    table,
+                    "<primary key set>",
+                    sorted(set(source_rows) - set(target_rows)),
+                    sorted(set(target_rows) - set(source_rows)),
+                )
+            )
             continue
         for key in source_rows:
             for index, column in enumerate(columns):
@@ -211,8 +217,7 @@ def test_production_migration_preserves_every_cell_except_registered_transformat
     fts = report["fts_rebuild"]
     assert fts["memory_atoms_fts"]["consistent"] is True
     assert (
-        fts["memory_atoms_fts"]["fts_rows"]
-        == EXPECTED_TABLE_ROW_COUNTS["memory_atoms"]
+        fts["memory_atoms_fts"]["fts_rows"] == EXPECTED_TABLE_ROW_COUNTS["memory_atoms"]
     )
     assert fts["livingmemory_graph_entries_fts"]["consistent"] is True
     assert (
@@ -239,9 +244,7 @@ def test_resume_skips_every_document_including_superseded(tmp_path):
     assert first["migrated"] == 13
     assert first["skipped"] == 0
 
-    code, second = _migrate(
-        legacy, target, tmp_path / "report-2.json", "--resume"
-    )
+    code, second = _migrate(legacy, target, tmp_path / "report-2.json", "--resume")
     assert code == 0, second
     # every document is recognised as already imported - including the
     # superseded ones (the fixture holds 2 of them)
@@ -277,9 +280,7 @@ def test_reconcile_sees_superseded_documents_on_the_real_store(tmp_path):
     try:
         asyncio.run(store.initialize())
         asyncio.run(store.migrate())
-        asyncio.run(
-            DocumentsImporter(store).run(reader.iterate_documents())
-        )
+        asyncio.run(DocumentsImporter(store).run(reader.iterate_documents()))
         result = asyncio.run(reconcile(reader, store))
     finally:
         reader.close()

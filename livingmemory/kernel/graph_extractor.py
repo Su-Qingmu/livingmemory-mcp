@@ -19,7 +19,12 @@ from __future__ import annotations
 import hashlib
 from typing import Any
 
-from livingmemory.models.graph_models import ExtractedGraph, GraphEdge, GraphEntry, GraphNode
+from livingmemory.models.graph_models import (
+    ExtractedGraph,
+    GraphEdge,
+    GraphEntry,
+    GraphNode,
+)
 
 from .entity_resolver import EntityResolver
 

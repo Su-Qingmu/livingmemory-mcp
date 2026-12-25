@@ -1,4 +1,5 @@
 """WritePort behaviour (W2a)."""
+
 from __future__ import annotations
 
 import pytest
@@ -24,7 +25,9 @@ async def test_empty_text_is_rejected(service):
 async def test_write_without_grant_is_denied(service):
     ctx = make_ctx(agent_id="agent-x", grants=(), default_space_id=None)
     with pytest.raises(PermissionDeniedError):
-        await service.writer.write(ctx, MemoryWrite(text="越权写入", space_id="space-a"))
+        await service.writer.write(
+            ctx, MemoryWrite(text="越权写入", space_id="space-a")
+        )
 
 
 @pytest.mark.asyncio

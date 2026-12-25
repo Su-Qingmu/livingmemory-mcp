@@ -1,4 +1,5 @@
 """The BM25-only write -> recall closed loop (M1 DoD item 2, ADR-016)."""
+
 from __future__ import annotations
 
 import pytest
@@ -63,9 +64,7 @@ async def test_recall_does_not_leak_other_spaces(service):
     )
     reader_ctx = make_ctx(
         agent_id="agent-2",
-        grants=(
-            SpaceGrant("space-a", can_read=True, can_write=True),
-        ),
+        grants=(SpaceGrant("space-a", can_read=True, can_write=True),),
     )
     result = await service.recall.recall(reader_ctx, "机密", k=5)
     assert result.hits == ()

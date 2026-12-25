@@ -6,6 +6,7 @@ re-run against real adapters (storage/vector) once they land - that is the
 "replaceable implementation" requirement of the freeze (ADR-022).
 Run: python -m pytest -q -c tests_new/pytest.ini tests_new/contract
 """
+
 from __future__ import annotations
 
 import inspect
@@ -18,44 +19,28 @@ from livingmemory.ports import (
     PORTS,
     AgentIdentityResolver,
     AuthenticationError,
-    CapabilityUnavailableError,
     ClosedError,
     ConflictError,
     DialogueIngestionPort,
     DocumentStore,
-    IdempotencyConflictError,
     InvalidRequestError,
     MemoryDoc,
-    MemoryWrite,
-    NotFoundError,
     PermissionDeniedError,
-    ReflectionResult,
-    ReflectionTaskDraft,
     RecallPort,
     ReflectionQueue,
     SearchPort,
     TransactionBoundaryError,
     VectorIndex,
     WritePort,
-    SearchSpec,
-    MemoryPatch,
-    WriteResult,
 )
-from livingmemory.ports import SpaceGrant, AgentIdentity, RequestContext
 
-from .fakes_store import FakeDocumentStore, _FakeTx
-from .fakes_vector import FakeIdentityResolver, FakeVectorIndex
 from .fakes_ports import (
-    FakeDialoguePort,
-    FakeRecallPort,
-    FakeReflectionQueue,
-    FakeSearchPort,
-    FakeWritePort,
     FakeStack,
     make_ctx,
     make_identity,
 )
-
+from .fakes_store import FakeDocumentStore
+from .fakes_vector import FakeIdentityResolver
 
 pytestmark = pytest.mark.contract
 
@@ -97,7 +82,9 @@ def test_fakes_satisfy_their_frozen_protocols():
         (stack.identity, AgentIdentityResolver),
     ]
     for fake, port in mapping:
-        assert isinstance(fake, port), f"{type(fake).__name__} does not satisfy {port.__name__}"
+        assert isinstance(fake, port), (
+            f"{type(fake).__name__} does not satisfy {port.__name__}"
+        )
 
 
 # The two frozen synchronous exceptions to the "all I/O methods are coroutines"
@@ -136,19 +123,60 @@ def test_port_method_signatures_match_the_freeze():
     empty = inspect.Parameter.empty
     snapshot = {
         RecallPort: {
-            "recall": (("ctx", "query"), {}, {"k": 5, "space_ids": None, "cursor": None, "budget_tokens": None, "track_access": True}, "SearchResult"),
-            "recent": (("ctx",), {}, {"limit": 10, "space_ids": None, "track_access": False}, "SearchResult"),
+            "recall": (
+                ("ctx", "query"),
+                {},
+                {
+                    "k": 5,
+                    "space_ids": None,
+                    "cursor": None,
+                    "budget_tokens": None,
+                    "track_access": True,
+                },
+                "SearchResult",
+            ),
+            "recent": (
+                ("ctx",),
+                {},
+                {"limit": 10, "space_ids": None, "track_access": False},
+                "SearchResult",
+            ),
         },
         SearchPort: {
             "search": (("ctx", "spec"), {}, {}, "SearchResult"),
-            "get": (("ctx", "memory_id"), {}, {"include_source": False, "include_atoms": False}, "MemoryDetail"),
-            "list": (("ctx",), {}, {"space_ids": None, "limit": 20, "cursor": None, "statuses": ("active",)}, "MemoryPage"),
+            "get": (
+                ("ctx", "memory_id"),
+                {},
+                {"include_source": False, "include_atoms": False},
+                "MemoryDetail",
+            ),
+            "list": (
+                ("ctx",),
+                {},
+                {
+                    "space_ids": None,
+                    "limit": 20,
+                    "cursor": None,
+                    "statuses": ("active",),
+                },
+                "MemoryPage",
+            ),
             "stats": (("ctx",), {"ctx": None}, {}, "MemoryStats"),
         },
         WritePort: {
-            "write": (("ctx", "atom"), {}, {"idempotency_key": None, "tx": None}, "WriteResult"),
+            "write": (
+                ("ctx", "atom"),
+                {},
+                {"idempotency_key": None, "tx": None},
+                "WriteResult",
+            ),
             "update": (("ctx", "memory_id", "patch"), {}, {"tx": None}, "WriteResult"),
-            "supersede": (("ctx", "old_memory_id"), {}, {"by_memory_id": empty, "reason": None, "tx": None}, "None"),
+            "supersede": (
+                ("ctx", "old_memory_id"),
+                {},
+                {"by_memory_id": empty, "reason": None, "tx": None},
+                "None",
+            ),
             "archive": (("ctx", "memory_ids"), {}, {"reason": None, "tx": None}, "int"),
             "forget": (("ctx", "memory_ids"), {}, {"reason": None, "tx": None}, "int"),
         },
@@ -156,44 +184,137 @@ def test_port_method_signatures_match_the_freeze():
             "initialize": ((), {}, {}, "None"),
             "close": ((), {}, {}, "None"),
             "migrate": ((), {}, {}, "SchemaMigrationReport"),
-            "transaction": ((), {}, {}, "AsyncContextManager[TxHandle]"),
+            "transaction": ((), {}, {}, "AbstractAsyncContextManager[TxHandle]"),
             "upsert": (("doc",), {}, {"tx": None}, "int"),
             "upsert_many": (("docs",), {}, {"tx": None}, "list[int]"),
             "update_fields": (("memory_id", "fields"), {}, {"tx": None}, "bool"),
-            "touch_access": (("memory_ids",), {}, {"access_time": None, "increment": 1, "tx": None}, "int"),
+            "touch_access": (
+                ("memory_ids",),
+                {},
+                {"access_time": None, "increment": 1, "tx": None},
+                "int",
+            ),
             "delete": (("memory_id",), {}, {"hard": False, "tx": None}, "bool"),
             "get": (("memory_id",), {}, {"tx": None}, "MemoryDoc | None"),
             "get_by_doc_id": (("doc_id",), {}, {"tx": None}, "MemoryDoc | None"),
             "get_many": (("memory_ids",), {}, {"tx": None}, "list[MemoryDoc]"),
             "list": (("query",), {"query": None}, {"tx": None}, "list[MemoryDoc]"),
-            "iterate": (("query",), {"query": None}, {"batch_size": 500}, "AsyncIterator[MemoryDoc]"),
+            "iterate": (
+                ("query",),
+                {"query": None},
+                {"batch_size": 500},
+                "AsyncIterator[MemoryDoc]",
+            ),
             "count": (("query",), {"query": None}, {"tx": None}, "int"),
-            "search_fts": (("match_expr",), {}, {"limit": 10, "query": None, "tx": None}, "list[FtsHit]"),
-            "rebuild_fts": ((), {}, {"batch_size": 2000, "resume": True, "on_progress": None}, "FtsRebuildReport"),
+            "search_fts": (
+                ("match_expr",),
+                {},
+                {"limit": 10, "query": None, "tx": None},
+                "list[FtsHit]",
+            ),
+            "rebuild_fts": (
+                (),
+                {},
+                {"batch_size": 2000, "resume": True, "on_progress": None},
+                "FtsRebuildReport",
+            ),
             "health": ((), {}, {}, "StorageHealth"),
             "create_vector_generation": (("meta",), {}, {"tx": None}, "int"),
-            "update_vector_generation": (("generation",), {}, {"state": None, "vector_updated_at": None, "built_count": None, "total_count": None, "last_memory_id": None, "error": None, "tx": None}, "None"),
+            "update_vector_generation": (
+                ("generation",),
+                {},
+                {
+                    "state": None,
+                    "vector_updated_at": None,
+                    "built_count": None,
+                    "total_count": None,
+                    "last_memory_id": None,
+                    "error": None,
+                    "tx": None,
+                },
+                "None",
+            ),
             "activate_vector_generation": (("generation",), {}, {"tx": None}, "None"),
-            "get_vector_generation": (("generation",), {"generation": None}, {"tx": None}, "IndexMetadata | None"),
-            "list_vector_generations": ((), {}, {"states": None}, "list[IndexMetadata]"),
+            "get_vector_generation": (
+                ("generation",),
+                {"generation": None},
+                {"tx": None},
+                "IndexMetadata | None",
+            ),
+            "list_vector_generations": (
+                (),
+                {},
+                {"states": None},
+                "list[IndexMetadata]",
+            ),
             "delete_vector_generation": (("generation",), {}, {"tx": None}, "bool"),
-            "import_legacy_rows": (("table", "columns", "rows"), {}, {"tx": None}, "int"),
-            "rebuild_fts_table": (("fts_table",), {}, {"batch_size": 2000, "tx": None}, "int"),
+            "import_legacy_rows": (
+                ("table", "columns", "rows"),
+                {},
+                {"tx": None},
+                "int",
+            ),
+            "rebuild_fts_table": (
+                ("fts_table",),
+                {},
+                {"batch_size": 2000, "tx": None},
+                "int",
+            ),
             # A6 (W2b1, ADR-026): atoms and source messages
-            "insert_atoms": (("parent_memory_id", "atoms"), {}, {"tx": None}, "list[int]"),
-            "list_atoms_by_parent": (("parent_memory_id",), {}, {"tx": None}, "list[MemoryAtom]"),
+            "insert_atoms": (
+                ("parent_memory_id", "atoms"),
+                {},
+                {"tx": None},
+                "list[int]",
+            ),
+            "list_atoms_by_parent": (
+                ("parent_memory_id",),
+                {},
+                {"tx": None},
+                "list[MemoryAtom]",
+            ),
             "delete_atoms_by_parent": (("parent_memory_id",), {}, {"tx": None}, "int"),
             "count_atoms": ((), {}, {"tx": None}, "int"),
             "upsert_memory_source": (("memory_id", "source"), {}, {"tx": None}, "None"),
-            "get_memory_source": (("memory_id",), {}, {"tx": None}, "list[Mapping[str, Any]] | None"),
+            "get_memory_source": (
+                ("memory_id",),
+                {},
+                {"tx": None},
+                "list[Mapping[str, Any]] | None",
+            ),
             "delete_memory_source": (("memory_id",), {}, {"tx": None}, "int"),
             # A7 (W2b2, ADR-027): graph artifacts
-            "store_graph_structure": (("nodes", "edges", "entries"), {}, {"tx": None}, "list[int]"),
+            "store_graph_structure": (
+                ("nodes", "edges", "entries"),
+                {},
+                {"tx": None},
+                "list[int]",
+            ),
             "delete_graph_for_memory": (("source_memory_id",), {}, {"tx": None}, "int"),
-            "search_graph_entries": (("fts_query",), {}, {"limit": 10, "space_ids": None, "persona_id": None, "tx": None}, "list[dict[str, Any]]"),
-            "search_graph_node_ids": (("tokens",), {}, {"limit": 20, "tx": None}, "list[int]"),
-            "list_graph_entries_for_nodes": (("node_ids",), {}, {"limit": 20, "space_ids": None, "persona_id": None, "tx": None}, "list[dict[str, Any]]"),
-            "list_graph_neighbor_node_ids": (("node_ids",), {}, {"limit": 20, "tx": None}, "list[int]"),
+            "search_graph_entries": (
+                ("fts_query",),
+                {},
+                {"limit": 10, "space_ids": None, "persona_id": None, "tx": None},
+                "list[dict[str, Any]]",
+            ),
+            "search_graph_node_ids": (
+                ("tokens",),
+                {},
+                {"limit": 20, "tx": None},
+                "list[int]",
+            ),
+            "list_graph_entries_for_nodes": (
+                ("node_ids",),
+                {},
+                {"limit": 20, "space_ids": None, "persona_id": None, "tx": None},
+                "list[dict[str, Any]]",
+            ),
+            "list_graph_neighbor_node_ids": (
+                ("node_ids",),
+                {},
+                {"limit": 20, "tx": None},
+                "list[int]",
+            ),
             "graph_stats": ((), {}, {"tx": None}, "dict[str, int]"),
         },
         VectorIndex: {
@@ -202,35 +323,85 @@ def test_port_method_signatures_match_the_freeze():
             "metadata": ((), {}, {}, "IndexMetadata | None"),
             "add": (("memory_ids", "vectors"), {}, {"tx": None}, "None"),
             "remove": (("memory_ids",), {}, {"tx": None}, "None"),
-            "add_texts": (("memory_ids", "texts"), {}, {"embed": None, "tx": None}, "int"),
-            "search_by_vector": (("query_vector",), {}, {"k": 5, "allowed_ids": None}, "list[VectorHit]"),
-            "search_by_text": (("text",), {}, {"k": 5, "allowed_ids": None}, "list[VectorHit]"),
-            "rebuild": (("source",), {}, {"embed": None, "batch_size": 64, "resume": True, "on_progress": None}, "RebuildReport"),
+            "add_texts": (
+                ("memory_ids", "texts"),
+                {},
+                {"embed": None, "tx": None},
+                "int",
+            ),
+            "search_by_vector": (
+                ("query_vector",),
+                {},
+                {"k": 5, "allowed_ids": None},
+                "list[VectorHit]",
+            ),
+            "search_by_text": (
+                ("text",),
+                {},
+                {"k": 5, "allowed_ids": None},
+                "list[VectorHit]",
+            ),
+            "rebuild": (
+                ("source",),
+                {},
+                {"embed": None, "batch_size": 64, "resume": True, "on_progress": None},
+                "RebuildReport",
+            ),
             "checkpoint": ((), {}, {}, "RebuildCheckpoint | None"),
             "activate_generation": (("generation",), {}, {}, "None"),
             "cleanup_generations": (("keep",), {"keep": 1}, {}, "int"),
             "stats": ((), {}, {}, "VectorIndexStats"),
-            "reconcile": (("expected_ids",), {}, {"remove_orphans": True}, "dict[str, int]"),
+            "reconcile": (
+                ("expected_ids",),
+                {},
+                {"remove_orphans": True},
+                "dict[str, int]",
+            ),
         },
         DialogueIngestionPort: {
-            "append": (("ctx", "session", "messages"), {}, {"idempotency_key": None, "enqueue_reflection": True}, "IngestResult"),
+            "append": (
+                ("ctx", "session", "messages"),
+                {},
+                {"idempotency_key": None, "enqueue_reflection": True},
+                "IngestResult",
+            ),
             "ensure_session": (("ctx", "session"), {}, {}, "SessionInfo"),
             "get_session": (("ctx", "session_id"), {}, {}, "SessionInfo"),
-            "get_messages": (("ctx", "session_id"), {}, {"after_index": None, "limit": 50}, "tuple[StoredMessage, ...]"),
+            "get_messages": (
+                ("ctx", "session_id"),
+                {},
+                {"after_index": None, "limit": 50},
+                "tuple[StoredMessage, ...]",
+            ),
         },
         ReflectionQueue: {
             "enqueue": (("draft",), {}, {}, "EnqueueResult"),
-            "claim": (("worker_id",), {}, {"lease_seconds": 60, "limit": 1}, "tuple[ReflectionTask, ...]"),
+            "claim": (
+                ("worker_id",),
+                {},
+                {"lease_seconds": 60, "limit": 1},
+                "tuple[ReflectionTask, ...]",
+            ),
             "heartbeat": (("task_id", "worker_id"), {}, {"lease_seconds": 60}, "bool"),
             "complete": (("task_id", "worker_id", "result"), {}, {}, "None"),
-            "fail": (("task_id", "worker_id", "error"), {}, {"retry_after": 0.0, "permanent": False}, "None"),
+            "fail": (
+                ("task_id", "worker_id", "error"),
+                {},
+                {"retry_after": 0.0, "permanent": False},
+                "None",
+            ),
             "requeue_expired": ((), {}, {"now": None}, "int"),
             "get": (("task_id",), {}, {}, "ReflectionTask | None"),
             "stats": ((), {}, {}, "QueueStats"),
         },
         AgentIdentityResolver: {
             "resolve": (("credential",), {}, {}, "AgentIdentity"),
-            "authorize": (("identity",), {}, {"space_id": empty, "need": empty}, "SpaceGrant"),
+            "authorize": (
+                ("identity",),
+                {},
+                {"space_id": empty, "need": empty},
+                "SpaceGrant",
+            ),
             "revoke": (("token_id",), {}, {}, "None"),
         },
     }
@@ -242,7 +413,11 @@ def test_port_method_signatures_match_the_freeze():
             sig = inspect.signature(getattr(port, method))
             params = [p for p in sig.parameters.values() if p.name != "self"]
             positional = tuple(p.name for p in params if p.kind is not p.KEYWORD_ONLY)
-            pos_def = {p.name: p.default for p in params if p.kind is not p.KEYWORD_ONLY and p.default is not empty}
+            pos_def = {
+                p.name: p.default
+                for p in params
+                if p.kind is not p.KEYWORD_ONLY and p.default is not empty
+            }
             kw_only = {p.name: p.default for p in params if p.kind is p.KEYWORD_ONLY}
             assert positional == pos, (label, positional)
             assert pos_def == pos_defaults, (label, pos_def)
@@ -252,6 +427,7 @@ def test_port_method_signatures_match_the_freeze():
 
 def test_error_codes_and_http_status_are_frozen():
     from livingmemory.ports import errors as err
+
     expected = {
         "invalid_request": 400,
         "unauthenticated": 401,
@@ -266,7 +442,20 @@ def test_error_codes_and_http_status_are_frozen():
         "transaction_boundary": 500,
         "data_integrity": 500,
     }
-    for cls in (err.InvalidRequestError, err.AuthenticationError, err.PermissionDeniedError, err.NotFoundError, err.ConflictError, err.IdempotencyConflictError, err.RateLimitedError, err.CapabilityUnavailableError, err.TransientError, err.ClosedError, err.TransactionBoundaryError, err.DataIntegrityError):
+    for cls in (
+        err.InvalidRequestError,
+        err.AuthenticationError,
+        err.PermissionDeniedError,
+        err.NotFoundError,
+        err.ConflictError,
+        err.IdempotencyConflictError,
+        err.RateLimitedError,
+        err.CapabilityUnavailableError,
+        err.TransientError,
+        err.ClosedError,
+        err.TransactionBoundaryError,
+        err.DataIntegrityError,
+    ):
         assert expected[cls.code] == cls.http_status, cls.__name__
 
 
@@ -285,6 +474,7 @@ async def test_resolver_rejects_unknown_blank_and_revoked_tokens_identically():
     # revoke is idempotent
     await resolver.revoke("token-a1")
 
+
 def test_authorize_is_synchronous_pure_403():
     resolver = FakeIdentityResolver()
     identity = make_identity("a1", spaces=(("s1", True, False), ("s2", False, True)))
@@ -296,6 +486,7 @@ def test_authorize_is_synchronous_pure_403():
         resolver.authorize(identity, space_id="s2", need="read")
     with pytest.raises(PermissionDeniedError):
         resolver.authorize(identity, space_id="missing", need="read")
+
 
 def test_context_helpers_enforce_grants():
     identity = make_identity("a1", spaces=(("s1", True, True), ("s2", True, False)))
@@ -309,6 +500,7 @@ def test_context_helpers_enforce_grants():
         ctx.resolve_read_spaces(["nope"])
     with pytest.raises(PermissionDeniedError):
         ctx.resolve_write_space("missing")
+
 
 # ---------------------------------------------------------------------------
 # document store contract
@@ -326,9 +518,16 @@ async def test_store_lifecycle_violation_raises_closed():
     await store.initialize()
     await store.close()
 
+
 async def test_store_upsert_get_and_fts_roundtrip():
     async with FakeStack() as stack:
-        doc = MemoryDoc(doc_id="d-1", text="hello world", created_at=1000.0, updated_at=1000.0, space_id="shared:main")
+        doc = MemoryDoc(
+            doc_id="d-1",
+            text="hello world",
+            created_at=1000.0,
+            updated_at=1000.0,
+            space_id="shared:main",
+        )
         mid = await stack.store.upsert(doc)
         row = await stack.store.get(mid)
         assert row is not None and row.text == "hello world"
@@ -338,23 +537,40 @@ async def test_store_upsert_get_and_fts_roundtrip():
         ids = await stack.store.upsert_many([replace(doc, doc_id="d-2")])
         assert len(ids) == 1
 
+
 async def test_store_update_fields_whitelist():
     async with FakeStack() as stack:
-        doc = MemoryDoc(doc_id="d-1", text="t", created_at=1.0, updated_at=1.0, space_id="shared:main")
+        doc = MemoryDoc(
+            doc_id="d-1",
+            text="t",
+            created_at=1.0,
+            updated_at=1.0,
+            space_id="shared:main",
+        )
         mid = await stack.store.upsert(doc)
         assert await stack.store.update_fields(mid, {"importance": 0.9}) is True
         assert (await stack.store.get(mid)).importance == 0.9
         with pytest.raises(InvalidRequestError):
             await stack.store.update_fields(mid, {"name": "nobody"})
 
+
 async def test_store_delete_soft_and_hard():
     async with FakeStack() as stack:
-        mid = await stack.store.upsert(MemoryDoc(doc_id="d-1", text="t", created_at=1.0, updated_at=1.0, space_id="shared:main"))
+        mid = await stack.store.upsert(
+            MemoryDoc(
+                doc_id="d-1",
+                text="t",
+                created_at=1.0,
+                updated_at=1.0,
+                space_id="shared:main",
+            )
+        )
         assert await stack.store.delete(mid) is True
         assert (await stack.store.get(mid)).status == "deleted"
         assert await stack.store.delete(mid, hard=True) is True
         assert await stack.store.get(mid) is None
         assert await stack.store.delete(999) is False
+
 
 async def test_store_transaction_is_exclusive():
     store = FakeDocumentStore()
@@ -369,13 +585,24 @@ async def test_store_transaction_is_exclusive():
     async with store.transaction():
         pass
 
+
 async def test_vector_generation_metadata_amendment_a1():
     from livingmemory.ports import IndexMetadata
+
     async with FakeStack() as stack:
-        meta = IndexMetadata(embedding_model="m", dimension=4, version="flat-idmap-v1", fingerprint="abc", generation=0, created_at=1.0)
+        meta = IndexMetadata(
+            embedding_model="m",
+            dimension=4,
+            version="flat-idmap-v1",
+            fingerprint="abc",
+            generation=0,
+            created_at=1.0,
+        )
         g = await stack.store.create_vector_generation(meta)
         assert g >= 1
-        await stack.store.update_vector_generation(g, state="building", built_count=3, total_count=10, last_memory_id=7)
+        await stack.store.update_vector_generation(
+            g, state="building", built_count=3, total_count=10, last_memory_id=7
+        )
         stored = await stack.store.get_vector_generation(g)
         assert stored.count == 3
         await stack.store.activate_vector_generation(g)
@@ -406,10 +633,16 @@ async def test_store_import_legacy_rows_whitelist_columns_and_row_width():
         with pytest.raises(InvalidRequestError):
             await store.import_legacy_rows("graph_nodes", ("id", "node_key"), [(1,)])
         # happy path: plain INSERT, returns the inserted row count
-        assert await store.import_legacy_rows(
-            "graph_nodes", ("id", "node_key"), [(1, "k1"), (2, "k2")]
-        ) == 2
-        assert [row["node_key"] for row in store.legacy_table("graph_nodes")] == ["k1", "k2"]
+        assert (
+            await store.import_legacy_rows(
+                "graph_nodes", ("id", "node_key"), [(1, "k1"), (2, "k2")]
+            )
+            == 2
+        )
+        assert [row["node_key"] for row in store.legacy_table("graph_nodes")] == [
+            "k1",
+            "k2",
+        ]
 
 
 async def test_store_import_legacy_rows_unique_conflict_rolls_back_whole_batch():
@@ -428,11 +661,14 @@ async def test_store_import_legacy_rows_accepts_dangling_references():
     """A3 #3: the migration import path must accept dangling references."""
     async with FakeStack() as stack:
         store = stack.store
-        assert await store.import_legacy_rows(
-            "memory_atoms",
-            ("id", "parent_memory_id", "content"),
-            [(1, 9001, "orphan atom"), (2, 9002, "another orphan atom")],
-        ) == 2
+        assert (
+            await store.import_legacy_rows(
+                "memory_atoms",
+                ("id", "parent_memory_id", "content"),
+                [(1, 9001, "orphan atom"), (2, 9002, "another orphan atom")],
+            )
+            == 2
+        )
         rows = store.legacy_table("memory_atoms")
         assert [row["parent_memory_id"] for row in rows] == [9001, 9002]
 
@@ -458,7 +694,11 @@ async def test_store_rebuild_fts_table_row_count_and_idempotency():
         # repeatable: same total, no growth
         assert await store.rebuild_fts_table("memory_atoms_fts") == 3
         assert len(store.fts_index("memory_atoms_fts")) == 3
-        assert [row_id for row_id, _content in store.fts_index("memory_atoms_fts")] == [1, 2, 3]
+        assert [row_id for row_id, _content in store.fts_index("memory_atoms_fts")] == [
+            1,
+            2,
+            3,
+        ]
 
 
 async def test_store_rebuild_fts_table_rebuilds_from_its_own_base_table():

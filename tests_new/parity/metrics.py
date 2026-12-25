@@ -7,6 +7,7 @@ Frozen methodology (docs/standalone/architecture-decisions.md ADR-015):
 * also record top-5 overlap and the pre/post RRF ranking delta.
 All functions are pure so they are unit-testable without either engine.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -111,7 +112,9 @@ def evaluate_parity(entries, *, routes=ROUTES, k: int = 5) -> ParityReport:
         fused = rrf_fuse({r: entry.hits_per_route.get(r, ()) for r in routes}, top_n=k)
         fused_recalls.append(recall_at_k(expected, fused, k=k))
         for route in routes:
-            per_route_values[route].append(recall_at_k(expected, entry.hits_per_route.get(route, ()), k=k))
+            per_route_values[route].append(
+                recall_at_k(expected, entry.hits_per_route.get(route, ()), k=k)
+            )
         overlaps.append(top5_overlap(entry.legacy_hits, fused, k=k))
         legacy_top = list(entry.legacy_hits)[:k]
         if set(legacy_top) != set(fused):
@@ -119,7 +122,9 @@ def evaluate_parity(entries, *, routes=ROUTES, k: int = 5) -> ParityReport:
     return ParityReport(
         queries=len(entries),
         macro_recall5=macro_average(fused_recalls),
-        per_route={route: macro_average(vals) for route, vals in per_route_values.items()},
+        per_route={
+            route: macro_average(vals) for route, vals in per_route_values.items()
+        },
         mean_top5_overlap=macro_average(overlaps),
         rrf_changed=rrf_changed,
     )

@@ -16,7 +16,6 @@ Usage (PowerShell):
 from __future__ import annotations
 
 import argparse
-import asyncio
 import hmac
 import json
 import os
@@ -60,11 +59,20 @@ def _make_stdlib_handler(token: str):
             scheme, _, value = header.partition(" ")
             if scheme.lower() != "bearer" or not value:
                 return False
-            return hmac.compare_digest(value.strip().encode("utf-8"), token.encode("utf-8"))
+            return hmac.compare_digest(
+                value.strip().encode("utf-8"), token.encode("utf-8")
+            )
 
         def _require_auth(self) -> bool:
             if not self._authorized():
-                self._send(401, {"status": "error", "code": "unauthorized", "message": "Missing or invalid Bearer token"})
+                self._send(
+                    401,
+                    {
+                        "status": "error",
+                        "code": "unauthorized",
+                        "message": "Missing or invalid Bearer token",
+                    },
+                )
                 return False
             return True
 
@@ -73,14 +81,26 @@ def _make_stdlib_handler(token: str):
             if path == REST_PREFIX + "/health":
                 if not self._require_auth():
                     return
-                self._send(200, {"status": "ok", "service": "livingmemory-rest-stub", "vector": "disabled"})
+                self._send(
+                    200,
+                    {
+                        "status": "ok",
+                        "service": "livingmemory-rest-stub",
+                        "vector": "disabled",
+                    },
+                )
                 return
-            self._send(404, {"status": "error", "code": "not_found", "message": "Not found"})
+            self._send(
+                404, {"status": "error", "code": "not_found", "message": "Not found"}
+            )
 
         def do_POST(self):  # noqa: N802
             path = self.path.split("?", 1)[0].rstrip("/")
             if path != REST_PREFIX + "/recall":
-                self._send(404, {"status": "error", "code": "not_found", "message": "Not found"})
+                self._send(
+                    404,
+                    {"status": "error", "code": "not_found", "message": "Not found"},
+                )
                 return
             if not self._require_auth():
                 return
@@ -89,13 +109,31 @@ def _make_stdlib_handler(token: str):
                 raw = self.rfile.read(length) if length > 0 else b"{}"
                 body = json.loads(raw.decode("utf-8"))
             except Exception:
-                self._send(400, {"status": "error", "code": "invalid_request", "message": "Body must be JSON"})
+                self._send(
+                    400,
+                    {
+                        "status": "error",
+                        "code": "invalid_request",
+                        "message": "Body must be JSON",
+                    },
+                )
                 return
-            query = str(body.get("query") or "").strip() if isinstance(body, dict) else ""
+            query = (
+                str(body.get("query") or "").strip() if isinstance(body, dict) else ""
+            )
             if not query:
-                self._send(400, {"status": "error", "code": "invalid_request", "message": "query must not be empty"})
+                self._send(
+                    400,
+                    {
+                        "status": "error",
+                        "code": "invalid_request",
+                        "message": "query must not be empty",
+                    },
+                )
                 return
-            self._send(200, {"status": "ok", "query": query, "degraded": True, "results": []})
+            self._send(
+                200, {"status": "ok", "query": query, "degraded": True, "results": []}
+            )
 
     return Handler
 
@@ -109,14 +147,28 @@ def _start_stdlib_rest(port: int, token: str) -> ThreadingHTTPServer:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="LivingMemory MCP SDK v2 spike server")
-    parser.add_argument("--mode", choices=["mcp", "unified", "split"], default="unified")
+    parser.add_argument(
+        "--mode", choices=["mcp", "unified", "split"], default="unified"
+    )
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=7801, help="port for mcp/unified modes")
-    parser.add_argument("--rest-port", type=int, default=7801, help="split mode REST stub port")
-    parser.add_argument("--mcp-port", type=int, default=7802, help="split mode MCP port")
-    parser.add_argument("--token", default=os.environ.get(SPIKE_TOKEN_ENV, DEFAULT_TOKEN))
-    parser.add_argument("--stateful", action="store_true", help="stateless_http=False (SDK default)")
-    parser.add_argument("--sse", action="store_true", help="json_response=False (SSE response stream)")
+    parser.add_argument(
+        "--port", type=int, default=7801, help="port for mcp/unified modes"
+    )
+    parser.add_argument(
+        "--rest-port", type=int, default=7801, help="split mode REST stub port"
+    )
+    parser.add_argument(
+        "--mcp-port", type=int, default=7802, help="split mode MCP port"
+    )
+    parser.add_argument(
+        "--token", default=os.environ.get(SPIKE_TOKEN_ENV, DEFAULT_TOKEN)
+    )
+    parser.add_argument(
+        "--stateful", action="store_true", help="stateless_http=False (SDK default)"
+    )
+    parser.add_argument(
+        "--sse", action="store_true", help="json_response=False (SSE response stream)"
+    )
     args = parser.parse_args()
 
     token = args.token
@@ -143,7 +195,9 @@ def main() -> None:
         app = build_unified_app(
             token=token, stateless_http=stateless_http, json_response=json_response
         )
-        print(f"READY mode=unified port={args.port} token_set={bool(token)}", flush=True)
+        print(
+            f"READY mode=unified port={args.port} token_set={bool(token)}", flush=True
+        )
     else:
         app = build_mcp_only_app(
             token=token, stateless_http=stateless_http, json_response=json_response

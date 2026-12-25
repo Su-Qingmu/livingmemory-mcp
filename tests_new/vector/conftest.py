@@ -1,8 +1,10 @@
 """Fixtures and a minimal in-memory DocumentStore fake for W1-vector tests."""
+
 from __future__ import annotations
 
 import time
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 import pytest
 import pytest_asyncio
@@ -38,7 +40,7 @@ class FakeGenerationStore:
         try:
             return self._rows[int(generation)]
         except (KeyError, TypeError, ValueError) as exc:
-            raise NotFoundError("unknown vector generation %r" % (generation,)) from exc
+            raise NotFoundError(f"unknown vector generation {generation!r}") from exc
 
     @staticmethod
     def _to_meta(row: dict[str, Any]) -> IndexMetadata:
@@ -55,17 +57,23 @@ class FakeGenerationStore:
         )
 
     # -- DocumentStore generation API ------------------------------------
-    async def create_vector_generation(self, meta: IndexMetadata, *, tx: Any = None) -> int:
+    async def create_vector_generation(
+        self, meta: IndexMetadata, *, tx: Any = None
+    ) -> int:
         self.create_tx.append(tx)
         if meta.state not in VALID_STATES:
-            raise InvalidRequestError("invalid generation state %r" % (meta.state,))
-        if meta.state == "active" and any(r["state"] == "active" for r in self._rows.values()):
+            raise InvalidRequestError(f"invalid generation state {meta.state!r}")
+        if meta.state == "active" and any(
+            r["state"] == "active" for r in self._rows.values()
+        ):
             raise ConflictError("an active vector generation already exists")
         if meta.state == "building" and any(
             r["state"] == "building" and r["fingerprint"] == meta.fingerprint
             for r in self._rows.values()
         ):
-            raise ConflictError("a building generation already exists for this fingerprint")
+            raise ConflictError(
+                "a building generation already exists for this fingerprint"
+            )
         generation = self._next_id
         self._next_id += 1
         self._rows[generation] = {
@@ -112,7 +120,7 @@ class FakeGenerationStore:
         row = self._require(generation)
         if state is not None:
             if state not in VALID_STATES:
-                raise InvalidRequestError("invalid generation state %r" % (state,))
+                raise InvalidRequestError(f"invalid generation state {state!r}")
             if state == "active" and any(
                 other["generation"] != row["generation"] and other["state"] == "active"
                 for other in self._rows.values()
@@ -132,7 +140,9 @@ class FakeGenerationStore:
         if error is not None:
             row["error"] = str(error)
 
-    async def activate_vector_generation(self, generation: int, *, tx: Any = None) -> None:
+    async def activate_vector_generation(
+        self, generation: int, *, tx: Any = None
+    ) -> None:
         self.activate_calls.append(int(generation))
         row = self._require(generation)
         if row["state"] == "failed":
@@ -168,7 +178,9 @@ class FakeGenerationStore:
         ]
         return [self._to_meta(row) for row in rows]
 
-    async def delete_vector_generation(self, generation: int, *, tx: Any = None) -> bool:
+    async def delete_vector_generation(
+        self, generation: int, *, tx: Any = None
+    ) -> bool:
         row = self._rows.get(int(generation))
         if row is None:
             return False

@@ -14,12 +14,13 @@ Why staging exists
 The export is lossless: raw TEXT timestamps and the raw metadata JSON string
 are preserved verbatim; parsing stays with the importer.
 """
+
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator
 
 from .legacy_reader import LegacyDatabaseReader, LegacyDocumentRow, file_sha256
 
@@ -59,14 +60,20 @@ def export_staging(
     rows_written = 0
     with open(out, "w", encoding="utf-8", newline="\n") as fh:
         for row in reader.iterate_documents(batch_size=batch_size):
-            fh.write(json.dumps({
-                "legacy_id": row.id,
-                "doc_id": row.doc_id,
-                "text": row.text,
-                "metadata": row.metadata,
-                "created_at": row.created_at,
-                "updated_at": row.updated_at,
-            }, ensure_ascii=False) + "\n")
+            fh.write(
+                json.dumps(
+                    {
+                        "legacy_id": row.id,
+                        "doc_id": row.doc_id,
+                        "text": row.text,
+                        "metadata": row.metadata,
+                        "created_at": row.created_at,
+                        "updated_at": row.updated_at,
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
             rows_written += 1
     staging_sha = file_sha256(out)
     manifest = StagingManifest(
@@ -84,13 +91,13 @@ def export_staging(
 
 def load_manifest(staging_path: str | Path) -> dict[str, object]:
     path = Path(staging_path)
-    with open(path.with_name(path.name + MANIFEST_SUFFIX), "r", encoding="utf-8") as fh:
+    with open(path.with_name(path.name + MANIFEST_SUFFIX), encoding="utf-8") as fh:
         return dict(json.load(fh))
 
 
 def iter_staging(staging_path: str | Path) -> Iterator[LegacyDocumentRow]:
     """Replay staging rows as LegacyDocumentRow objects."""
-    with open(staging_path, "r", encoding="utf-8") as fh:
+    with open(staging_path, encoding="utf-8") as fh:
         for line in fh:
             line = line.strip()
             if not line:

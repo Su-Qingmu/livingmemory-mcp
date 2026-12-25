@@ -1,4 +1,5 @@
 """tests_new conftest: make the worktree root importable (import livingmemory)."""
+
 from __future__ import annotations
 
 import sys

@@ -7,6 +7,7 @@ synthetic dataset so the harness can self-check before the real engines are
 wired; the recall parity driver replaces these expectations with the actual
 legacy-engine output once that side is available.
 """
+
 from __future__ import annotations
 
 import random
@@ -26,7 +27,16 @@ class EvalQuery:
 
 
 _CJK = re.compile("[\u4e00-\u9fff]")
-_PREFIXES = ("", "帮我查一下", "我记得", "之前说过", "刚才提到", "用户曾经说", "请回忆", "记录里有没有")
+_PREFIXES = (
+    "",
+    "帮我查一下",
+    "我记得",
+    "之前说过",
+    "刚才提到",
+    "用户曾经说",
+    "请回忆",
+    "记录里有没有",
+)
 _SUFFIXES = ("", "，谢谢", "吗", "是什么", "的相关记忆", "？")
 
 
@@ -68,7 +78,9 @@ def generate_query_set(n: int = 200, *, seed: int = 20261218) -> tuple:
             )
         variant += 1
     if len(queries) < n:
-        raise RuntimeError(f"corpus too small for n={n}: only {len(queries)} unique queries")
+        raise RuntimeError(
+            f"corpus too small for n={n}: only {len(queries)} unique queries"
+        )
     items = list(queries.values())
     rng = random.Random(seed)
     rng.shuffle(items)

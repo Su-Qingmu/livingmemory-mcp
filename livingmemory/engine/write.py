@@ -22,14 +22,16 @@ Algorithm fidelity notes:
   matching store is enabled.  W2a has no atom or graph store yet, so those
   parts are skipped exactly like upstream skips them when the store is None.
 """
+
 from __future__ import annotations
 
 import hashlib
 import json
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import replace
-from typing import Any, Sequence
+from typing import Any
 
 from livingmemory.logging import logger
 from livingmemory.models.memory_atom import AtomType, MemoryAtom
@@ -93,7 +95,9 @@ class MemoryWriter:
         # 先合并外部 metadata，再确保时间字段不被覆盖
         if atom.metadata:
             metadata.update(atom.metadata)
-        metadata["importance"] = 0.5 if atom.importance is None else float(atom.importance)
+        metadata["importance"] = (
+            0.5 if atom.importance is None else float(atom.importance)
+        )
         metadata["create_time"] = now
         metadata["last_access_time"] = now
         metadata["status"] = "active"
@@ -199,7 +203,9 @@ class MemoryWriter:
             session_id=atom.session_id,
             importance=importance,
             status="active",
-            valid_from=atom.valid_from if atom.valid_from is not None else (atom.observed_at or now),
+            valid_from=atom.valid_from
+            if atom.valid_from is not None
+            else (atom.observed_at or now),
             valid_to=atom.valid_to,
             tx_from=now,
             tx_to=None,
@@ -345,7 +351,9 @@ class MemoryWriter:
             metadata["key_facts"] = list(patch.key_facts)
             metadata_changed = True
         if metadata_changed:
-            metadata["importance"] = fields.get("importance", metadata.get("importance", doc.importance))
+            metadata["importance"] = fields.get(
+                "importance", metadata.get("importance", doc.importance)
+            )
             metadata["create_time"] = metadata.get("create_time", doc.created_at)
             metadata["last_access_time"] = time.time()
             fields["metadata"] = metadata

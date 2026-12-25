@@ -7,6 +7,7 @@ exist and are runtime-checkable, every I/O method is a coroutine, DTOs are
 frozen slotted dataclasses, the error taxonomy maps to the upstream HTTP status
 set, and the authorization helpers actually enforce grants.
 """
+
 from __future__ import annotations
 
 import inspect
@@ -14,8 +15,8 @@ import sys
 from dataclasses import fields, is_dataclass
 
 from . import PORTS, AgentIdentity, PermissionDeniedError, RequestContext, SpaceGrant
-from .identity import AgentIdentityResolver
 from . import types as _types
+from .identity import AgentIdentityResolver
 
 EXPECTED_PORTS = {
     "RecallPort",
@@ -59,7 +60,10 @@ def main() -> int:
         check(inspect.isclass(port), f"{port} is not a class")
         for label, member in _port_methods(port):
             if label in SYNC_ALLOWED:
-                check(not inspect.iscoroutinefunction(member), f"{label} must be synchronous")
+                check(
+                    not inspect.iscoroutinefunction(member),
+                    f"{label} must be synchronous",
+                )
             else:
                 check(
                     inspect.iscoroutinefunction(member) or isinstance(member, property),
@@ -84,19 +88,39 @@ def main() -> int:
     for name in dir(_errors):
         obj = getattr(_errors, name)
         if inspect.isclass(obj) and issubclass(obj, root):
-            check(obj.http_status in EXPECTED_STATUS, f"{name}.http_status={obj.http_status}")
+            check(
+                obj.http_status in EXPECTED_STATUS,
+                f"{name}.http_status={obj.http_status}",
+            )
             seen_codes.add(obj.code)
-    check(len(seen_codes) == len({n for n in dir(_errors) if isinstance(getattr(_errors, n), type) and issubclass(getattr(_errors, n), root)}), "duplicate error codes")
+    check(
+        len(seen_codes)
+        == len(
+            {
+                n
+                for n in dir(_errors)
+                if isinstance(getattr(_errors, n), type)
+                and issubclass(getattr(_errors, n), root)
+            }
+        ),
+        "duplicate error codes",
+    )
 
     identity = AgentIdentity(
         agent_id="a1",
         token_id="t1",
-        grants=(SpaceGrant("shared:1", can_read=True, can_write=True), SpaceGrant("private:2", can_read=True)),
+        grants=(
+            SpaceGrant("shared:1", can_read=True, can_write=True),
+            SpaceGrant("private:2", can_read=True),
+        ),
         default_space_id="shared:1",
     )
     ctx = RequestContext(identity=identity, request_id="req-1")
     check(ctx.resolve_write_space(None) == "shared:1", "default space resolution")
-    check(ctx.resolve_read_spaces(None) == ("private:2", "shared:1"), "readable space resolution")
+    check(
+        ctx.resolve_read_spaces(None) == ("private:2", "shared:1"),
+        "readable space resolution",
+    )
     try:
         ctx.check_write("private:2")
     except PermissionDeniedError:
@@ -110,7 +134,15 @@ def main() -> int:
     else:
         failures.append("resolve_read_spaces must deny an unknown space")
 
-    for name in ("MemoryDoc", "MemoryHit", "SearchSpec", "WriteResult", "VectorHit", "IngestResult", "ReflectionTask"):
+    for name in (
+        "MemoryDoc",
+        "MemoryHit",
+        "SearchSpec",
+        "WriteResult",
+        "VectorHit",
+        "IngestResult",
+        "ReflectionTask",
+    ):
         check(hasattr(_types, name), f"missing DTO {name}")
 
     if failures:
@@ -118,7 +150,9 @@ def main() -> int:
         for item in failures:
             print(" -", item)
         return 1
-    print("OK: 8 ports, DTOs frozen+slotted, error taxonomy consistent, authorization helpers enforced")
+    print(
+        "OK: 8 ports, DTOs frozen+slotted, error taxonomy consistent, authorization helpers enforced"
+    )
     return 0
 
 

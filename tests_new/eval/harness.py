@@ -6,6 +6,7 @@ exact cosine ranking.  It guards ranking/threshold regressions of the harness
 and the fake stack; it must NOT be read as a measurement of real semantic
 recall quality - the parity layer (ADR-015) covers that once both engines run.
 """
+
 from __future__ import annotations
 
 import math
@@ -141,7 +142,9 @@ def run_eval() -> tuple:
         "mrr@10": sum(mrrs) / len(mrrs) if mrrs else 0.0,
         "ndcg@5": sum(ndcgs) / len(ndcgs) if ndcgs else 0.0,
         "negative_queries": negative_queries,
-        "negative_injection_rate": negative_injections / negative_queries if negative_queries else 0.0,
+        "negative_injection_rate": negative_injections / negative_queries
+        if negative_queries
+        else 0.0,
         "p95_ms": p95,
     }
     checks = []

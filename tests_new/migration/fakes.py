@@ -12,11 +12,13 @@ NOTE (gate 3): production code must never define its own CREATE TABLE; this
 file lives under tests_new/ and exists only until the real storage factory
 lands.
 """
+
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from typing import Any, AsyncIterator, Sequence
+from typing import Any
 
 from livingmemory.ports.errors import (
     InvalidRequestError,
@@ -60,10 +62,28 @@ CREATE TABLE IF NOT EXISTS documents (
 """
 
 _COLUMNS = (
-    "doc_id", "text", "created_at", "updated_at", "space_id", "persona_id",
-    "session_id", "importance", "status", "access_count", "last_access_time",
-    "superseded_by", "superseded_at", "valid_from", "valid_to", "tx_from",
-    "tx_to", "observed_at", "origin", "source_agent", "confidence", "metadata",
+    "doc_id",
+    "text",
+    "created_at",
+    "updated_at",
+    "space_id",
+    "persona_id",
+    "session_id",
+    "importance",
+    "status",
+    "access_count",
+    "last_access_time",
+    "superseded_by",
+    "superseded_at",
+    "valid_from",
+    "valid_to",
+    "tx_from",
+    "tx_to",
+    "observed_at",
+    "origin",
+    "source_agent",
+    "confidence",
+    "metadata",
 )
 
 # subset of the update_fields whitelist relevant to migration remapping
@@ -87,7 +107,9 @@ class FakeDocumentStore:
         if self._conn is None:
             self._conn = sqlite3.connect(self.db_path)
             self._conn.row_factory = sqlite3.Row
-            self._conn.execute("PRAGMA foreign_keys = %s" % ("ON" if self.strict_fk else "OFF"))
+            self._conn.execute(
+                "PRAGMA foreign_keys = %s" % ("ON" if self.strict_fk else "OFF")
+            )
             self._conn.executescript(_DOCUMENTS_DDL)
             self._conn.commit()
 
@@ -99,7 +121,9 @@ class FakeDocumentStore:
 
     async def migrate(self) -> SchemaMigrationReport:
         self.calls["migrate"] = self.calls.get("migrate", 0) + 1
-        return SchemaMigrationReport(from_version=1, to_version=1, applied=(), checksum_ok=True, duration_ms=0.0)
+        return SchemaMigrationReport(
+            from_version=1, to_version=1, applied=(), checksum_ok=True, duration_ms=0.0
+        )
 
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator[Any]:
@@ -113,18 +137,24 @@ class FakeDocumentStore:
         ids = await self.upsert_many([doc])
         return ids[0]
 
-    async def upsert_many(self, docs: Sequence[MemoryDoc], *, tx: Any = None) -> list[int]:
+    async def upsert_many(
+        self, docs: Sequence[MemoryDoc], *, tx: Any = None
+    ) -> list[int]:
         if self._conn is None:
             raise RuntimeError("initialize() required")
         self.calls["upsert_many"] = self.calls.get("upsert_many", 0) + 1
-        assert tx is None, "fake store: tx-joined writes not exercised by migration tests"
+        assert tx is None, (
+            "fake store: tx-joined writes not exercised by migration tests"
+        )
         ids: list[int] = []
         try:
             for doc in docs:
                 d = doc
                 if d.created_at is None or d.tx_from is None:
                     raise InvalidRequestError("documents.tx_from is NOT NULL")
-                values = {name: getattr(d, name) for name in _COLUMNS if name != "metadata"}
+                values = {
+                    name: getattr(d, name) for name in _COLUMNS if name != "metadata"
+                }
                 values["metadata"] = _dump_json(d.metadata)
                 cols = list(values.keys())
                 existing = self._conn.execute(
@@ -133,16 +163,18 @@ class FakeDocumentStore:
                 if existing is None:
                     placeholders = ",".join("?" for _ in cols)
                     cur = self._conn.execute(
-                        "INSERT INTO documents (%s) VALUES (%s)" % (",".join(cols), placeholders),
+                        "INSERT INTO documents ({}) VALUES ({})".format(
+                            ",".join(cols), placeholders
+                        ),
                         [values[c] for c in cols],
                     )
                     ids.append(int(cur.lastrowid))
                 else:
                     mid = int(existing[0])
-                    assignments = ",".join("%s = ?" % c for c in cols if c != "doc_id")
+                    assignments = ",".join(f"{c} = ?" for c in cols if c != "doc_id")
                     params = [values[c] for c in cols if c != "doc_id"] + [mid]
                     self._conn.execute(
-                        "UPDATE documents SET %s WHERE id = ?" % assignments, params
+                        f"UPDATE documents SET {assignments} WHERE id = ?", params
                     )
                     ids.append(mid)
             self._conn.commit()
@@ -151,37 +183,53 @@ class FakeDocumentStore:
             raise
         return ids
 
-    async def update_fields(self, memory_id: int, fields: dict[str, Any], *, tx: Any = None) -> bool:
+    async def update_fields(
+        self, memory_id: int, fields: dict[str, Any], *, tx: Any = None
+    ) -> bool:
         if self._conn is None:
             raise RuntimeError("initialize() required")
         self.calls["update_fields"] = self.calls.get("update_fields", 0) + 1
         unknown = set(fields) - _UPDATABLE
         if unknown:
-            raise InvalidRequestError("fields not updatable: %s" % sorted(unknown))
+            raise InvalidRequestError(f"fields not updatable: {sorted(unknown)}")
         cols = list(fields.keys())
-        row = self._conn.execute("SELECT id FROM documents WHERE id = ?", (memory_id,)).fetchone()
+        row = self._conn.execute(
+            "SELECT id FROM documents WHERE id = ?", (memory_id,)
+        ).fetchone()
         if row is None:
-            raise NotFoundError("memory %s not found" % memory_id)
+            raise NotFoundError(f"memory {memory_id} not found")
         sets, params = [], []
         for c in cols:
             if c == "metadata":
-                cur_meta = self._conn.execute("SELECT metadata FROM documents WHERE id = ?", (memory_id,)).fetchone()[0]
+                cur_meta = self._conn.execute(
+                    "SELECT metadata FROM documents WHERE id = ?", (memory_id,)
+                ).fetchone()[0]
                 merged = _merge_json(cur_meta, fields[c])
                 sets.append("metadata = ?")
                 params.append(_dump_json(merged))
             else:
-                sets.append("%s = ?" % c)
+                sets.append(f"{c} = ?")
                 params.append(fields[c])
         params.append(memory_id)
-        self._conn.execute("UPDATE documents SET %s WHERE id = ?" % ",".join(sets), params)
+        self._conn.execute(
+            "UPDATE documents SET {} WHERE id = ?".format(",".join(sets)), params
+        )
         self._conn.commit()
         return True
 
-    async def delete(self, memory_id: int, *, hard: bool = False, tx: Any = None) -> bool:
+    async def delete(
+        self, memory_id: int, *, hard: bool = False, tx: Any = None
+    ) -> bool:
         raise NotImplementedError
 
-    async def touch_access(self, memory_ids: Sequence[int], *, access_time: float | None = None,
-                           increment: int = 1, tx: Any = None) -> int:
+    async def touch_access(
+        self,
+        memory_ids: Sequence[int],
+        *,
+        access_time: float | None = None,
+        increment: int = 1,
+        tx: Any = None,
+    ) -> int:
         raise NotImplementedError
 
     # -- reads ---------------------------------------------------------------
@@ -195,23 +243,33 @@ class FakeDocumentStore:
         return MemoryDoc(**kwargs)
 
     async def get(self, memory_id: int, *, tx: Any = None) -> MemoryDoc | None:
-        row = self._conn.execute("SELECT * FROM documents WHERE id = ?", (memory_id,)).fetchone()
+        row = self._conn.execute(
+            "SELECT * FROM documents WHERE id = ?", (memory_id,)
+        ).fetchone()
         return self._row_to_doc(row) if row else None
 
     async def get_by_doc_id(self, doc_id: str, *, tx: Any = None) -> MemoryDoc | None:
-        row = self._conn.execute("SELECT * FROM documents WHERE doc_id = ?", (doc_id,)).fetchone()
+        row = self._conn.execute(
+            "SELECT * FROM documents WHERE doc_id = ?", (doc_id,)
+        ).fetchone()
         return self._row_to_doc(row) if row else None
 
-    async def get_many(self, memory_ids: Sequence[int], *, tx: Any = None) -> list[MemoryDoc]:
+    async def get_many(
+        self, memory_ids: Sequence[int], *, tx: Any = None
+    ) -> list[MemoryDoc]:
         raise NotImplementedError
 
-    async def list(self, query: DocumentQuery | None = None, *, tx: Any = None) -> list[MemoryDoc]:
+    async def list(
+        self, query: DocumentQuery | None = None, *, tx: Any = None
+    ) -> list[MemoryDoc]:
         if self._conn is None:
             raise RuntimeError("initialize() required")
         rows = self._conn.execute("SELECT * FROM documents ORDER BY id").fetchall()
         return [self._row_to_doc(r) for r in rows]
 
-    async def iterate(self, query: DocumentQuery | None = None, *, batch_size: int = 500) -> AsyncIterator[MemoryDoc]:
+    async def iterate(
+        self, query: DocumentQuery | None = None, *, batch_size: int = 500
+    ) -> AsyncIterator[MemoryDoc]:
         if self._conn is None:
             raise RuntimeError("initialize() required")
         self.calls["iterate"] = self.calls.get("iterate", 0) + 1
@@ -226,12 +284,19 @@ class FakeDocumentStore:
         row = self._conn.execute("SELECT COUNT(*) FROM documents").fetchone()
         return int(row[0])
 
-    async def search_fts(self, match_expr: str, *, limit: int = 10, query: DocumentQuery | None = None,
-                         tx: Any = None) -> list[Any]:
+    async def search_fts(
+        self,
+        match_expr: str,
+        *,
+        limit: int = 10,
+        query: DocumentQuery | None = None,
+        tx: Any = None,
+    ) -> list[Any]:
         return []
 
-    async def rebuild_fts(self, *, batch_size: int = 2000, resume: bool = True,
-                          on_progress: Any = None) -> FtsRebuildReport:
+    async def rebuild_fts(
+        self, *, batch_size: int = 2000, resume: bool = True, on_progress: Any = None
+    ) -> FtsRebuildReport:
         raise NotImplementedError
 
     async def health(self) -> StorageHealth:
@@ -251,22 +316,36 @@ class FakeDocumentStore:
     async def create_vector_generation(self, meta: Any, *, tx: Any = None) -> int:
         raise NotImplementedError
 
-    async def update_vector_generation(self, generation: int, *, state: Any = None,
-                                       vector_updated_at: Any = None, built_count: Any = None,
-                                       total_count: Any = None, last_memory_id: Any = None,
-                                       error: Any = None, tx: Any = None) -> None:
+    async def update_vector_generation(
+        self,
+        generation: int,
+        *,
+        state: Any = None,
+        vector_updated_at: Any = None,
+        built_count: Any = None,
+        total_count: Any = None,
+        last_memory_id: Any = None,
+        error: Any = None,
+        tx: Any = None,
+    ) -> None:
         raise NotImplementedError
 
-    async def activate_vector_generation(self, generation: int, *, tx: Any = None) -> None:
+    async def activate_vector_generation(
+        self, generation: int, *, tx: Any = None
+    ) -> None:
         raise NotImplementedError
 
-    async def get_vector_generation(self, generation: int | None = None, *, tx: Any = None) -> Any:
+    async def get_vector_generation(
+        self, generation: int | None = None, *, tx: Any = None
+    ) -> Any:
         raise NotImplementedError
 
     async def list_vector_generations(self, *, states: Any = None) -> list[Any]:
         raise NotImplementedError
 
-    async def delete_vector_generation(self, generation: int, *, tx: Any = None) -> bool:
+    async def delete_vector_generation(
+        self, generation: int, *, tx: Any = None
+    ) -> bool:
         raise NotImplementedError
 
     # -- test helpers --------------------------------------------------------
@@ -280,11 +359,13 @@ class FakeDocumentStore:
 
 def _dump_json(obj: Any) -> str:
     import json
+
     return json.dumps(obj, ensure_ascii=False)
 
 
 def _load_json(s: str) -> Any:
     import json
+
     return json.loads(s or "{}")
 
 
@@ -292,5 +373,3 @@ def _merge_json(existing: str, patch: dict[str, Any]) -> dict[str, Any]:
     merged = _load_json(existing)
     merged.update(patch)
     return merged
-
-

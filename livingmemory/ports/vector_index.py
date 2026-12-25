@@ -38,12 +38,23 @@ Generation lifecycle (ADR-017)
 Fingerprint = sha256(f"{embedding_model}:{dimension}:{index_version}").hexdigest()[:16]
 with index_version = "flat-idmap-v1" unless an ADR changes the index type.
 """
+
 from __future__ import annotations
 
-from typing import AsyncIterator, Awaitable, Callable, Iterable, Protocol, Sequence, runtime_checkable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
+from typing import (
+    Protocol,
+    runtime_checkable,
+)
 
 from .context import TxHandle
-from .types import IndexMetadata, RebuildCheckpoint, RebuildReport, VectorHit, VectorIndexStats
+from .types import (
+    IndexMetadata,
+    RebuildCheckpoint,
+    RebuildReport,
+    VectorHit,
+    VectorIndexStats,
+)
 
 EmbedTexts = Callable[[Sequence[str]], Awaitable[Sequence[Sequence[float]]]]
 
@@ -87,7 +98,9 @@ class VectorIndex(Protocol):
         """Add/replace vectors for memory ids (ids are FAISS ids = documents rowid)."""
         ...
 
-    async def remove(self, memory_ids: Sequence[int], *, tx: TxHandle | None = None) -> None:
+    async def remove(
+        self, memory_ids: Sequence[int], *, tx: TxHandle | None = None
+    ) -> None:
         """Remove ids from the index; unknown ids are ignored (idempotent)."""
         ...
 
@@ -151,8 +164,7 @@ class VectorIndex(Protocol):
         """Delete retired generation artefacts, keeping the newest `keep` generations."""
         ...
 
-    async def stats(self) -> VectorIndexStats:
-        ...
+    async def stats(self) -> VectorIndexStats: ...
 
     async def reconcile(
         self,

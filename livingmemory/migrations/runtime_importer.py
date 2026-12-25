@@ -20,11 +20,13 @@ frozen DocumentStore port methods `import_legacy_rows` /
 `rebuild_fts_table`, whose SQL lives in livingmemory/storage/**.  The source
 database is only read through LegacyDatabaseReader (mode=ro + query_only).
 """
+
 from __future__ import annotations
 
 import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Sequence
+from typing import Any
 
 from livingmemory.ports.errors import (
     ConflictError,
@@ -93,12 +95,10 @@ _FTS_FORMAT_TOKENIZED = "tokenized"
 #: Tables the batch deliberately does NOT move (reported, never silently).
 EXCLUDED_TABLES: dict[str, str] = {
     "db_version": (
-        "not migrated: the standalone store keeps its own lm_schema_version "
-        "ledger"
+        "not migrated: the standalone store keeps its own lm_schema_version ledger"
     ),
     "migration_status": (
-        "not migrated: the standalone store keeps its own lm_schema_version "
-        "ledger"
+        "not migrated: the standalone store keeps its own lm_schema_version ledger"
     ),
 }
 
@@ -274,9 +274,7 @@ class RuntimeImportResult:
             "source_rows": self.source_rows,
             "dangling_references": self.dangling_total,
             "excluded": dict(self.excluded),
-            "transformations": [
-                item.as_dict() for item in self.transformations
-            ],
+            "transformations": [item.as_dict() for item in self.transformations],
             "duration_ms": self.duration_ms,
         }
 
@@ -336,7 +334,9 @@ class RuntimeTableImporter:
             if name in columns
         )
 
-    def _unique_specs(self, table: str, columns: Sequence[str]) -> list[tuple[int, ...]]:
+    def _unique_specs(
+        self, table: str, columns: Sequence[str]
+    ) -> list[tuple[int, ...]]:
         """Index tuples that may raise a unique-key conflict."""
         specs: list[tuple[int, ...]] = []
         primary = self._primary_key(table, columns)
@@ -350,15 +350,11 @@ class RuntimeTableImporter:
                 specs.append(indexes)
         return specs
 
-    def _source_rows(
-        self, table: str, columns: Sequence[str]
-    ) -> list[tuple[Any, ...]]:
+    def _source_rows(self, table: str, columns: Sequence[str]) -> list[tuple[Any, ...]]:
         if not columns:
             return []
         return list(
-            self._reader.iterate_table_rows(
-                table, columns, batch_size=self._batch_size
-            )
+            self._reader.iterate_table_rows(table, columns, batch_size=self._batch_size)
         )
 
     # -- value transformations ------------------------------------------------
@@ -424,9 +420,7 @@ class RuntimeTableImporter:
 
         return tuple(values), changed, unresolved, remapped, fts_marker
 
-    def _child_id(
-        self, table: str, columns: Sequence[str], row: Sequence[Any]
-    ) -> Any:
+    def _child_id(self, table: str, columns: Sequence[str], row: Sequence[Any]) -> Any:
         """Identity of one child row (its primary key)."""
         primary = self._primary_key(table, columns)
         if not primary:
@@ -472,11 +466,14 @@ class RuntimeTableImporter:
         except PortError as exc:
             state.failed += len(rows)
             for source_row in source_rows:
-                self._record(state, RuntimeRowError(
-                    table=table,
-                    row_id=self._row_id(table, source_row),
-                    reason="import failed: %s" % type(exc).__name__,
-                ))
+                self._record(
+                    state,
+                    RuntimeRowError(
+                        table=table,
+                        row_id=self._row_id(table, source_row),
+                        reason=f"import failed: {type(exc).__name__}",
+                    ),
+                )
             return
         state.imported += len(rows)
         self._mark_seen(state, specs, source_rows)
@@ -515,20 +512,22 @@ class RuntimeTableImporter:
             self._mark_seen(state, specs, [source_row])
             return
         state.failed += 1
-        reason = "import failed: %s" % type(exc).__name__
+        reason = f"import failed: {type(exc).__name__}"
         if duplicate_in_source:
-            reason = "duplicate key in source: %s" % type(exc).__name__
+            reason = f"duplicate key in source: {type(exc).__name__}"
         unresolved = self._unresolved_document_refs(table, columns, source_row)
         if unresolved and isinstance(exc, DataIntegrityError):
-            reason = (
-                "unresolvable legacy document reference: %s"
-                % ", ".join(unresolved)
+            reason = "unresolvable legacy document reference: {}".format(
+                ", ".join(unresolved)
             )
-        self._record(state, RuntimeRowError(
-            table=table,
-            row_id=self._row_id(table, source_row),
-            reason=reason,
-        ))
+        self._record(
+            state,
+            RuntimeRowError(
+                table=table,
+                row_id=self._row_id(table, source_row),
+                reason=reason,
+            ),
+        )
 
     def _unresolved_document_refs(
         self,
@@ -566,9 +565,7 @@ class RuntimeTableImporter:
         rows = self._source_rows(table, (column,))
         return {row[0] for row in rows if row}
 
-    async def _source_child_pairs(
-        self, spec: RelationSpec
-    ) -> list[tuple[Any, Any]]:
+    async def _source_child_pairs(self, spec: RelationSpec) -> list[tuple[Any, Any]]:
         columns = self._import_columns(spec.child_table)
         if spec.child_column not in columns:
             return []
@@ -583,7 +580,8 @@ class RuntimeTableImporter:
         pairs: list[tuple[Any, Any]] = []
         for row in rows:
             child_id: Any = (
-                row[0] if len(primary) == 1
+                row[0]
+                if len(primary) == 1
                 else (list(row[: len(primary)]) if primary else list(row))
             )
             pairs.append((child_id, row[value_index]))
@@ -597,9 +595,7 @@ class RuntimeTableImporter:
         rows = await portable_table_rows(self._store, table, (column,))
         return {row[0] for row in rows if row}
 
-    async def _target_child_pairs(
-        self, spec: RelationSpec
-    ) -> list[tuple[Any, Any]]:
+    async def _target_child_pairs(self, spec: RelationSpec) -> list[tuple[Any, Any]]:
         primary = list(PORTABLE_TABLE_PRIMARY_KEYS.get(spec.child_table, ()))
         selected = list(primary)
         if spec.child_column in selected:
@@ -611,7 +607,8 @@ class RuntimeTableImporter:
         pairs: list[tuple[Any, Any]] = []
         for row in rows:
             child_id: Any = (
-                row[0] if len(primary) == 1
+                row[0]
+                if len(primary) == 1
                 else (list(row[: len(primary)]) if primary else list(row))
             )
             pairs.append((child_id, row[value_index]))
@@ -659,20 +656,24 @@ class RuntimeTableImporter:
         for table in RUNTIME_TABLE_ORDER:
             available = self._source_columns(table)
             if not available:
-                tables.append({
-                    "table": table,
-                    "status": "absent-in-source",
-                    "source_rows": 0,
-                    "columns": [],
-                })
+                tables.append(
+                    {
+                        "table": table,
+                        "status": "absent-in-source",
+                        "source_rows": 0,
+                        "columns": [],
+                    }
+                )
                 continue
             columns = self._import_columns(table)
-            tables.append({
-                "table": table,
-                "status": "planned",
-                "source_rows": self._reader.row_count(table) or 0,
-                "columns": list(columns),
-            })
+            tables.append(
+                {
+                    "table": table,
+                    "status": "planned",
+                    "source_rows": self._reader.row_count(table) or 0,
+                    "columns": list(columns),
+                }
+            )
         relations = await self._check_relations(target=False, document_ids=set())
         return {
             "status": "planned",
@@ -695,16 +696,12 @@ class RuntimeTableImporter:
         )
 
         for table in RUNTIME_TABLE_ORDER:
-            result.tables.append(
-                await self._migrate_table(table, document_id_map)
-            )
+            result.tables.append(await self._migrate_table(table, document_id_map))
 
         result.relations_postcheck = await self._check_relations(
             target=True,
             document_ids=document_ids,
-            failed_by_table={
-                item.table: item.failed for item in result.tables
-            },
+            failed_by_table={item.table: item.failed for item in result.tables},
         )
         result.fts = await self._rebuild_fts()
         result.transformations = list(self._transformations)
@@ -751,34 +748,37 @@ class RuntimeTableImporter:
                     )
         self._unresolved[table] = unresolved_by_column
         for column, pairs in remap_by_column.items():
-            self._transformations.append(Transformation(
-                table=table,
-                kind="document_id_remap",
-                column=column,
-                rows=len(pairs),
-                samples=[list(pair) for pair in pairs[:5]],
-                reason=(
-                    "legacy documents.id is remapped into the standalone "
-                    "document id space"
-                ),
-            ))
+            self._transformations.append(
+                Transformation(
+                    table=table,
+                    kind="document_id_remap",
+                    column=column,
+                    rows=len(pairs),
+                    samples=[list(pair) for pair in pairs[:5]],
+                    reason=(
+                        "legacy documents.id is remapped into the standalone "
+                        "document id space"
+                    ),
+                )
+            )
         if fts_marker_rewrite is not None:
             before, after = fts_marker_rewrite
-            self._transformations.append(Transformation(
-                table=table,
-                kind="value_rewrite",
-                column="value",
-                rows=1,
-                samples=[[_FTS_FORMAT_KEY, before, after]],
-                before=before,
-                after=after,
-                reason=(
-                    "the standalone store always rebuilds memory_atoms_fts with "
-                    "the kernel tokenization, so the index-format marker is set "
-                    "to %r instead of the legacy value %r"
-                    % (_FTS_FORMAT_TOKENIZED, before)
-                ),
-            ))
+            self._transformations.append(
+                Transformation(
+                    table=table,
+                    kind="value_rewrite",
+                    column="value",
+                    rows=1,
+                    samples=[[_FTS_FORMAT_KEY, before, after]],
+                    before=before,
+                    after=after,
+                    reason=(
+                        "the standalone store always rebuilds memory_atoms_fts with "
+                        "the kernel tokenization, so the index-format marker is set "
+                        f"to {_FTS_FORMAT_TOKENIZED!r} instead of the legacy value {before!r}"
+                    ),
+                )
+            )
         outcome.remapped_rows = remap_count
         outcome.expected_sha256 = canonical_table_checksum(
             table, columns, remapped_rows
@@ -810,19 +810,15 @@ class RuntimeTableImporter:
 
         target_rows = await portable_table_rows(self._store, table, columns)
         outcome.target_rows = len(target_rows)
-        outcome.target_sha256 = canonical_table_checksum(
-            table, columns, target_rows
-        )
+        outcome.target_sha256 = canonical_table_checksum(table, columns, target_rows)
         outcome.target_matches_expected = (
             outcome.target_sha256 == outcome.expected_sha256
         )
-        outcome.target_matches_source = (
-            outcome.target_sha256 == outcome.source_sha256
-        )
+        outcome.target_matches_source = outcome.target_sha256 == outcome.source_sha256
         if remap_count:
             outcome.notes.append(
-                "%d row(s) had their legacy document id remapped into the new "
-                "document id space" % remap_count
+                f"{remap_count:d} row(s) had their legacy document id remapped "
+                "into the new document id space"
             )
         if outcome.failed:
             outcome.status = "completed-with-failures"

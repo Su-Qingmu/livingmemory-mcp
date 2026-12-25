@@ -1,4 +1,5 @@
 """W2b2: the graph retrieval route keeps the upstream weights and scoring."""
+
 from __future__ import annotations
 
 import time

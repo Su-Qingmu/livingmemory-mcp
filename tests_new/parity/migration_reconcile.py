@@ -14,15 +14,16 @@ ONE reconciliation口径:
 Nothing here writes to the target database: every SQL statement is a SELECT
 issued on a caller-provided connection.
 """
+
 from __future__ import annotations
 
 import hashlib
 import inspect
 import json
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Sequence
 from urllib.parse import quote
 
 from tests_new.fixtures.legacy_db import (
@@ -74,25 +75,60 @@ class RelationCheck:
 
 #: ADR-023 frozen relation list (M1.5 acceptance criterion).
 FROZEN_RELATION_CHECKS: tuple[RelationCheck, ...] = (
-    RelationCheck(RELATION_ATOM_PARENT, "memory_atoms", "parent_memory_id", "documents", "id"),
-    RelationCheck(RELATION_EDGE_SOURCE, "graph_edges", "source_node_id", "graph_nodes", "id"),
-    RelationCheck(RELATION_EDGE_TARGET, "graph_edges", "target_node_id", "graph_nodes", "id"),
+    RelationCheck(
+        RELATION_ATOM_PARENT, "memory_atoms", "parent_memory_id", "documents", "id"
+    ),
+    RelationCheck(
+        RELATION_EDGE_SOURCE, "graph_edges", "source_node_id", "graph_nodes", "id"
+    ),
+    RelationCheck(
+        RELATION_EDGE_TARGET, "graph_edges", "target_node_id", "graph_nodes", "id"
+    ),
     RelationCheck(RELATION_ENTRY_EDGE, "graph_entries", "edge_id", "graph_edges", "id"),
-    RelationCheck(RELATION_ENTRY_NODE_ENTRY, "graph_entry_nodes", "entry_id", "graph_entries", "id"),
-    RelationCheck(RELATION_ENTRY_NODE_NODE, "graph_entry_nodes", "node_id", "graph_nodes", "id"),
-    RelationCheck(RELATION_MESSAGE_SESSION, "messages", "session_id", "sessions", "session_id"),
+    RelationCheck(
+        RELATION_ENTRY_NODE_ENTRY,
+        "graph_entry_nodes",
+        "entry_id",
+        "graph_entries",
+        "id",
+    ),
+    RelationCheck(
+        RELATION_ENTRY_NODE_NODE, "graph_entry_nodes", "node_id", "graph_nodes", "id"
+    ),
+    RelationCheck(
+        RELATION_MESSAGE_SESSION, "messages", "session_id", "sessions", "session_id"
+    ),
 )
 
 #: Relations beyond the frozen list: reported, but not part of the gate.
 EXTRA_RELATION_CHECKS: tuple[RelationCheck, ...] = (
-    RelationCheck(RELATION_HISTORY_PROFILE, "memory_profile_history", "profile_id", "memory_profiles", "id", frozen=False),
-    RelationCheck(RELATION_IDEMPOTENCY_MEMORY, "external_api_idempotency", "memory_id", "documents", "id", frozen=False),
+    RelationCheck(
+        RELATION_HISTORY_PROFILE,
+        "memory_profile_history",
+        "profile_id",
+        "memory_profiles",
+        "id",
+        frozen=False,
+    ),
+    RelationCheck(
+        RELATION_IDEMPOTENCY_MEMORY,
+        "external_api_idempotency",
+        "memory_id",
+        "documents",
+        "id",
+        frozen=False,
+    ),
 )
 
-ALL_RELATION_CHECKS: tuple[RelationCheck, ...] = FROZEN_RELATION_CHECKS + EXTRA_RELATION_CHECKS
+ALL_RELATION_CHECKS: tuple[RelationCheck, ...] = (
+    FROZEN_RELATION_CHECKS + EXTRA_RELATION_CHECKS
+)
 
 #: The two migration-only DocumentStore methods frozen by ADR-023 section 11.
-MIGRATION_CAPABILITY_METHODS: tuple[str, ...] = ("import_legacy_rows", "rebuild_fts_table")
+MIGRATION_CAPABILITY_METHODS: tuple[str, ...] = (
+    "import_legacy_rows",
+    "rebuild_fts_table",
+)
 
 MIGRATION_CAPABILITY_REASON = (
     "DocumentStore.import_legacy_rows / rebuild_fts_table (ADR-023, ports-contract section 11) "
@@ -130,12 +166,12 @@ def table_exists(conn: sqlite3.Connection, table: str) -> bool:
 
 
 def table_columns(conn: sqlite3.Connection, table: str) -> tuple[str, ...]:
-    rows = conn.execute('PRAGMA table_xinfo("%s")' % table).fetchall()
+    rows = conn.execute(f'PRAGMA table_xinfo("{table}")').fetchall()
     return tuple(str(row[1]) for row in rows if int(row[6]) == 0)
 
 
 def table_row_count(conn: sqlite3.Connection, table: str) -> int:
-    row = conn.execute('SELECT COUNT(*) FROM "%s"' % table).fetchone()
+    row = conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()
     return int(row[0]) if row is not None else 0
 
 
@@ -147,8 +183,7 @@ def assert_has_columns(
     missing = [name for name in columns if name not in present]
     if missing:
         raise AssertionError(
-            "table %r is missing expected columns %s (present: %s)"
-            % (table, missing, sorted(present))
+            f"table {table!r} is missing expected columns {missing} (present: {sorted(present)})"
         )
 
 
@@ -163,9 +198,9 @@ def table_content_sha256(
     """
     cols = tuple(columns) if columns else table_columns(conn, table)
     if not cols:
-        raise ValueError("table %r has no columns to hash" % table)
-    selected = ", ".join('"%s"' % name for name in cols)
-    rows = conn.execute('SELECT %s FROM "%s"' % (selected, table)).fetchall()
+        raise ValueError(f"table {table!r} has no columns to hash")
+    selected = ", ".join(f'"{name}"' for name in cols)
+    rows = conn.execute(f'SELECT {selected} FROM "{table}"').fetchall()
     lines = sorted(
         json.dumps(list(row), ensure_ascii=False, sort_keys=True, default=str)
         for row in rows
@@ -181,15 +216,8 @@ def table_content_sha256(
 def count_dangling(conn: sqlite3.Connection, check: RelationCheck) -> int:
     """Rows of the child table whose parent reference does not resolve."""
     sql = (
-        'SELECT COUNT(*) FROM "%s" AS c WHERE c."%s" IS NOT NULL AND NOT EXISTS '
-        '(SELECT 1 FROM "%s" AS p WHERE p."%s" = c."%s")'
-        % (
-            check.child_table,
-            check.child_column,
-            check.parent_table,
-            check.parent_column,
-            check.child_column,
-        )
+        f'SELECT COUNT(*) FROM "{check.child_table}" AS c WHERE c."{check.child_column}" IS NOT NULL AND NOT EXISTS '
+        f'(SELECT 1 FROM "{check.parent_table}" AS p WHERE p."{check.parent_column}" = c."{check.child_column}")'
     )
     row = conn.execute(sql).fetchone()
     return int(row[0]) if row is not None else 0
@@ -214,7 +242,7 @@ def fts_match_ids(
     conn: sqlite3.Connection, fts_table: str, id_column: str, match_expr: str
 ) -> tuple[int, ...]:
     """Ids stored in the UNINDEXED id column of every matching FTS row."""
-    sql = 'SELECT "%s" FROM "%s" WHERE "%s" MATCH ?' % (id_column, fts_table, fts_table)
+    sql = f'SELECT "{id_column}" FROM "{fts_table}" WHERE "{fts_table}" MATCH ?'
     rows = conn.execute(sql, (match_expr,)).fetchall()
     return tuple(int(row[0]) for row in rows if row is not None and row[0] is not None)
 
@@ -238,8 +266,9 @@ def find_store_class(storage_mod) -> type:
         if inspect.isclass(obj) and name.lower().endswith("store"):
             return obj
     raise AssertionError(
-        "%s exposes no DocumentStore adapter class"
-        % getattr(storage_mod, "__name__", storage_mod)
+        "{} exposes no DocumentStore adapter class".format(
+            getattr(storage_mod, "__name__", storage_mod)
+        )
     )
 
 

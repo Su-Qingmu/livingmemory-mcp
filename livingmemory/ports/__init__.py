@@ -16,9 +16,16 @@ Freeze rules (ADR-022):
   error classes.  Needed changes go through an ADR revision first.
 * `python -m livingmemory.ports.selftest` checks structural invariants.
 """
+
 from __future__ import annotations
 
-from .context import AgentIdentity, RequestContext, SpaceGrant, TxHandle, ensure_space_grants
+from .context import (
+    AgentIdentity,
+    RequestContext,
+    SpaceGrant,
+    TxHandle,
+    ensure_space_grants,
+)
 from .dialogue import DialogueIngestionPort
 from .document_store import DocumentStore
 from .errors import (

@@ -36,13 +36,15 @@ their base table with the kernel preprocessing (jieba tokens + CJK bigrams,
 nodes and a CJK-expansion payload for the entries; this port follows the
 frozen schema instead (see the migration report for the difference).
 """
+
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import hashlib
 import sqlite3
-from typing import Any, Iterable, Sequence
+from collections.abc import Iterable, Sequence
+from typing import Any
 
 import aiosqlite
 
@@ -68,49 +70,123 @@ __all__ = [
 #: here fails fast instead of corrupting data.
 PORTABLE_TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
     "memory_atoms": (
-        "id", "parent_memory_id", "atom_type", "content", "entities",
-        "importance", "confidence", "created_at", "last_accessed_at",
-        "last_reinforced_at", "event_time", "ttl_days", "expires_at", "status",
-        "reinforcement_count", "decay_type", "session_id", "persona_id",
+        "id",
+        "parent_memory_id",
+        "atom_type",
+        "content",
+        "entities",
+        "importance",
+        "confidence",
+        "created_at",
+        "last_accessed_at",
+        "last_reinforced_at",
+        "event_time",
+        "ttl_days",
+        "expires_at",
+        "status",
+        "reinforcement_count",
+        "decay_type",
+        "session_id",
+        "persona_id",
         "metadata",
     ),
     "atom_store_fts_state": ("key", "value"),
     "graph_nodes": (
-        "id", "node_key", "node_type", "node_value", "canonical_value",
-        "metadata", "created_at", "updated_at",
+        "id",
+        "node_key",
+        "node_type",
+        "node_value",
+        "canonical_value",
+        "metadata",
+        "created_at",
+        "updated_at",
     ),
     "graph_edges": (
-        "id", "edge_key", "source_node_id", "target_node_id", "relation_type",
-        "source_memory_id", "weight", "confidence", "status", "metadata",
-        "created_at", "updated_at",
+        "id",
+        "edge_key",
+        "source_node_id",
+        "target_node_id",
+        "relation_type",
+        "source_memory_id",
+        "weight",
+        "confidence",
+        "status",
+        "metadata",
+        "created_at",
+        "updated_at",
     ),
     "graph_entries": (
-        "id", "entry_key", "source_memory_id", "session_id", "persona_id",
-        "entry_type", "relation_type", "content", "metadata", "edge_id",
-        "vector_doc_id", "created_at", "updated_at",
+        "id",
+        "entry_key",
+        "source_memory_id",
+        "session_id",
+        "persona_id",
+        "entry_type",
+        "relation_type",
+        "content",
+        "metadata",
+        "edge_id",
+        "vector_doc_id",
+        "created_at",
+        "updated_at",
     ),
     "graph_entry_nodes": ("entry_id", "node_id"),
     "memory_sources": ("memory_id", "source_json", "created_at", "updated_at"),
     "memory_profiles": (
-        "id", "scope", "persona_id", "profile_json", "pending_json", "version",
-        "created_at", "updated_at",
+        "id",
+        "scope",
+        "persona_id",
+        "profile_json",
+        "pending_json",
+        "version",
+        "created_at",
+        "updated_at",
     ),
     "memory_profile_history": (
-        "id", "profile_id", "version", "profile_json", "changed_fields",
-        "evidence_memory_ids", "source", "created_at",
+        "id",
+        "profile_id",
+        "version",
+        "profile_json",
+        "changed_fields",
+        "evidence_memory_ids",
+        "source",
+        "created_at",
     ),
     "sessions": (
-        "id", "session_id", "platform", "created_at", "last_active_at",
-        "message_count", "participants", "metadata",
+        "id",
+        "session_id",
+        "platform",
+        "created_at",
+        "last_active_at",
+        "message_count",
+        "participants",
+        "metadata",
     ),
     "messages": (
-        "id", "session_id", "role", "content", "sender_id", "sender_name",
-        "group_id", "platform", "timestamp", "metadata",
+        "id",
+        "session_id",
+        "role",
+        "content",
+        "sender_id",
+        "sender_name",
+        "group_id",
+        "platform",
+        "timestamp",
+        "metadata",
     ),
     "external_api_keys": (
-        "id", "name", "key_prefix", "key_hash", "scopes", "allowed_personas",
-        "allowed_scopes", "rate_limit_per_min", "write_limit_per_min",
-        "created_at", "last_used_at", "revoked_at",
+        "id",
+        "name",
+        "key_prefix",
+        "key_hash",
+        "scopes",
+        "allowed_personas",
+        "allowed_scopes",
+        "rate_limit_per_min",
+        "write_limit_per_min",
+        "created_at",
+        "last_used_at",
+        "revoked_at",
     ),
     "external_api_idempotency": ("idempotency_key", "memory_id", "created_at"),
 }
@@ -145,6 +221,7 @@ FTS_TABLE_SOURCES: dict[str, tuple[str, str, str, str]] = {
 # helpers
 # ---------------------------------------------------------------------------
 
+
 def _quote_ident(name: str) -> str:
     """Quote a SQL identifier (identifiers never come from user input: the
     table names are frozen constants and the column names are validated
@@ -167,14 +244,14 @@ def _validate_columns(table: str, columns: object) -> tuple[str, ...]:
             raise InvalidRequestError("column names must be non-empty strings")
         name = item.strip()
         if name in out:
-            raise InvalidRequestError(
-                "duplicate column %r for table %s" % (name, table)
-            )
+            raise InvalidRequestError(f"duplicate column {name!r} for table {table}")
         out.append(name)
     return tuple(out)
 
 
-def _materialise_rows(table: str, columns: tuple[str, ...], rows: object) -> list[tuple]:
+def _materialise_rows(
+    table: str, columns: tuple[str, ...], rows: object
+) -> list[tuple]:
     """Validate every row width before anything is written."""
     if rows is None or isinstance(rows, (str, bytes)):
         raise InvalidRequestError("rows must be a sequence of row sequences")
@@ -187,18 +264,18 @@ def _materialise_rows(table: str, columns: tuple[str, ...], rows: object) -> lis
     for index, row in enumerate(items):
         if isinstance(row, (str, bytes)):
             raise InvalidRequestError(
-                "row %d of table %s must be a sequence of values" % (index, table)
+                f"row {index:d} of table {table} must be a sequence of values"
             )
         try:
             values = tuple(row)  # type: ignore[arg-type]
         except TypeError as exc:
             raise InvalidRequestError(
-                "row %d of table %s must be a sequence of values" % (index, table)
+                f"row {index:d} of table {table} must be a sequence of values"
             ) from exc
         if len(values) != width:
             raise InvalidRequestError(
-                "row %d of table %s has width %d, expected %d"
-                % (index, table, len(values), width)
+                f"row {index:d} of table {table} has width {len(values):d}, "
+                f"expected {width:d}"
             )
         out.append(values)
     return out
@@ -207,7 +284,7 @@ def _materialise_rows(table: str, columns: tuple[str, ...], rows: object) -> lis
 async def _live_columns(store: Any, table: str) -> list[str]:
     """Visible columns of the target table (live DDL, not a hard-coded list)."""
     cursor = await store._execute(
-        store._reader, "PRAGMA table_info(%s)" % _quote_ident(table)
+        store._reader, f"PRAGMA table_info({_quote_ident(table)})"
     )
     try:
         rows = await cursor.fetchall()
@@ -264,9 +341,7 @@ def canonical_table_checksum(
     """
     column_list = [str(name) for name in columns]
     primary = PORTABLE_TABLE_PRIMARY_KEYS.get(table, ())
-    key_indexes = [
-        column_list.index(name) for name in primary if name in column_list
-    ]
+    key_indexes = [column_list.index(name) for name in primary if name in column_list]
     entries: list[tuple[tuple[str, ...], str]] = []
     for row in rows:
         values = [_canonical_value(value) for value in row]
@@ -274,13 +349,16 @@ def canonical_table_checksum(
         entries.append((sort_key, "\x1f".join(values)))
     entries.sort(key=lambda item: item[0])
     digest = hashlib.sha256()
-    digest.update("\n".join(line for _, line in entries).encode("utf-8", "surrogatepass"))
+    digest.update(
+        "\n".join(line for _, line in entries).encode("utf-8", "surrogatepass")
+    )
     return digest.hexdigest()
 
 
 # ---------------------------------------------------------------------------
 # port implementation
 # ---------------------------------------------------------------------------
+
 
 async def import_legacy_rows(
     store: Any,
@@ -292,9 +370,7 @@ async def import_legacy_rows(
 ) -> int:
     """Bulk-insert rows into one ported runtime table (see module docstring)."""
     if not isinstance(table, str) or table not in PORTABLE_LEGACY_TABLES:
-        raise InvalidRequestError(
-            "table %r is not a portable legacy table" % (table,)
-        )
+        raise InvalidRequestError(f"table {table!r} is not a portable legacy table")
     column_list = _validate_columns(table, columns)
     row_list = _materialise_rows(table, column_list, rows)
     if not row_list:
@@ -302,20 +378,16 @@ async def import_legacy_rows(
 
     live = await _live_columns(store, table)
     if not live:
-        raise InvalidRequestError("target table %s does not exist" % table)
+        raise InvalidRequestError(f"target table {table} does not exist")
     missing = [name for name in column_list if name not in live]
     if missing:
         raise InvalidRequestError(
-            "unknown columns for table %s: %s" % (table, ", ".join(missing))
+            "unknown columns for table {}: {}".format(table, ", ".join(missing))
         )
 
     column_sql = ", ".join(_quote_ident(name) for name in column_list)
     placeholder_sql = ", ".join("?" * len(column_list))
-    sql = "INSERT INTO %s (%s) VALUES (%s)" % (
-        _quote_ident(table),
-        column_sql,
-        placeholder_sql,
-    )
+    sql = f"INSERT INTO {_quote_ident(table)} ({column_sql}) VALUES ({placeholder_sql})"
 
     async with _write_scope(store, tx) as conn:
         await _executemany(store, conn, sql, row_list)
@@ -332,9 +404,13 @@ async def rebuild_fts_table(
     """Rebuild one ported FTS index from its base table; returns rows indexed."""
     if not isinstance(fts_table, str) or fts_table not in PORTABLE_FTS_TABLES:
         raise InvalidRequestError(
-            "fts_table %r is not a portable FTS table" % (fts_table,)
+            f"fts_table {fts_table!r} is not a portable FTS table"
         )
-    if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
+    if (
+        isinstance(batch_size, bool)
+        or not isinstance(batch_size, int)
+        or batch_size <= 0
+    ):
         raise InvalidRequestError("batch_size must be a positive integer")
 
     base_table, id_column, content_column, id_label = FTS_TABLE_SOURCES[fts_table]
@@ -343,19 +419,10 @@ async def rebuild_fts_table(
     # base row disappeared).  The rebuild is therefore repeatable: running it
     # twice yields the same row count and never duplicates a row.
     async with _write_scope(store, tx) as conn:
-        await store._execute(conn, "DELETE FROM %s" % _quote_ident(fts_table))
+        await store._execute(conn, f"DELETE FROM {_quote_ident(fts_table)}")
 
-    insert_sql = "INSERT OR REPLACE INTO %s (rowid, %s, content) VALUES (?, ?, ?)" % (
-        _quote_ident(fts_table),
-        _quote_ident(id_label),
-    )
-    select_sql = "SELECT %s, %s FROM %s WHERE %s > ? ORDER BY %s ASC LIMIT ?" % (
-        _quote_ident(id_column),
-        _quote_ident(content_column),
-        _quote_ident(base_table),
-        _quote_ident(id_column),
-        _quote_ident(id_column),
-    )
+    insert_sql = f"INSERT OR REPLACE INTO {_quote_ident(fts_table)} (rowid, {_quote_ident(id_label)}, content) VALUES (?, ?, ?)"
+    select_sql = f"SELECT {_quote_ident(id_column)}, {_quote_ident(content_column)} FROM {_quote_ident(base_table)} WHERE {_quote_ident(id_column)} > ? ORDER BY {_quote_ident(id_column)} ASC LIMIT ?"
 
     indexed = 0
     cursor_value: int | None = None
@@ -371,8 +438,7 @@ async def rebuild_fts_table(
             ]
         )
         params_rows = [
-            (int(row[0]), int(row[0]), tokens)
-            for row, tokens in zip(rows, processed)
+            (int(row[0]), int(row[0]), tokens) for row, tokens in zip(rows, processed)
         ]
         async with _write_scope(store, tx) as conn:
             await _executemany(store, conn, insert_sql, params_rows)
@@ -387,6 +453,7 @@ async def rebuild_fts_table(
 # reconciliation helpers (read-only; used by the migration report)
 # ---------------------------------------------------------------------------
 
+
 async def portable_table_rows(
     store: Any,
     table: str,
@@ -397,16 +464,16 @@ async def portable_table_rows(
     """Read the target rows of one portable table (reconciliation only)."""
     known = PORTABLE_LEGACY_TABLES | PORTABLE_FTS_TABLES
     if not isinstance(table, str) or table not in known:
-        raise InvalidRequestError("table %r is not a portable table" % (table,))
+        raise InvalidRequestError(f"table {table!r} is not a portable table")
     column_list = _validate_columns(table, columns)
     live = await _live_columns(store, table)
     missing = [name for name in column_list if name not in live]
     if missing:
         raise InvalidRequestError(
-            "unknown columns for table %s: %s" % (table, ", ".join(missing))
+            "unknown columns for table {}: {}".format(table, ", ".join(missing))
         )
     column_sql = ", ".join(_quote_ident(name) for name in column_list)
-    sql = "SELECT %s FROM %s" % (column_sql, _quote_ident(table))
+    sql = f"SELECT {column_sql} FROM {_quote_ident(table)}"
     primary = PORTABLE_TABLE_PRIMARY_KEYS.get(table, ())
     order = [name for name in primary if name in column_list]
     if order:
@@ -421,8 +488,8 @@ async def portable_row_count(store: Any, table: str, *, tx: Any = None) -> int:
     """Row count of one portable table (reconciliation only)."""
     known = PORTABLE_LEGACY_TABLES | PORTABLE_FTS_TABLES
     if not isinstance(table, str) or table not in known:
-        raise InvalidRequestError("table %r is not a portable table" % (table,))
-    sql = "SELECT COUNT(*) FROM %s" % _quote_ident(table)
+        raise InvalidRequestError(f"table {table!r} is not a portable table")
+    sql = f"SELECT COUNT(*) FROM {_quote_ident(table)}"
     if tx is None:
         row = await store._fetchone(store._reader, sql)
     else:

@@ -17,13 +17,15 @@ Deliberately NOT ported here (they belong to the atom / graph retrieval
 batch W2b2): the scope filtered `search_fts` route, `touch` /
 `reinforce` and the expiry sweeps.
 """
+
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import json
 import time
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 from livingmemory.logging import logger
 from livingmemory.models.json_utils import safe_json_dict
@@ -208,9 +210,7 @@ async def get_by_parent(
     return [_row_to_atom(row) for row in rows]
 
 
-async def delete_by_parent(
-    store: Any, parent_memory_id: int, *, tx: Any = None
-) -> int:
+async def delete_by_parent(store: Any, parent_memory_id: int, *, tx: Any = None) -> int:
     """Delete all atoms belonging to a parent memory. Returns count."""
     async with _write_scope(store, tx) as conn:
         rows = await store._fetchall(

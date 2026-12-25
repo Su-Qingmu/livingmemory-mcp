@@ -1,4 +1,5 @@
 """W2b2: the graph data models keep the upstream identities."""
+
 from __future__ import annotations
 
 from livingmemory.models.graph_models import (

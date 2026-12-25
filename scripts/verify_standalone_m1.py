@@ -12,10 +12,11 @@ tests):
 
 Usage (PowerShell):
     $env:HTTP_PROXY=''; $env:HTTPS_PROXY=''; $env:NO_PROXY='*'
-    & '<venv>\Scripts\python.exe' scripts\verify_standalone_m1.py
+    & '<venv>\\Scripts\\python.exe' scripts\verify_standalone_m1.py
 
 Exit code 0 = all checks passed.  Each check prints [PASS]/[FAIL].
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -125,7 +126,10 @@ def part1_migration(tmp: Path) -> None:
         ]
     )
     check(code == 0, "migration exit code is 0", f"exit={code}")
-    check(legacy.read_bytes() == before, "legacy source database is byte-identical after migration")
+    check(
+        legacy.read_bytes() == before,
+        "legacy source database is byte-identical after migration",
+    )
 
     report = json.loads(report_path.read_text(encoding="utf-8"))
     check(
@@ -156,7 +160,9 @@ def part1_migration(tmp: Path) -> None:
     )
     r3 = rows.get("doc-3")
     check(
-        r3 is not None and r3["tx_to"] is not None and abs(float(r3["tx_to"]) - 1700000600.0) < 1e-6,
+        r3 is not None
+        and r3["tx_to"] is not None
+        and abs(float(r3["tx_to"]) - 1700000600.0) < 1e-6,
         "tx_to inferred from legacy superseded_at",
         f"tx_to={None if r3 is None else r3['tx_to']}",
     )
@@ -173,7 +179,6 @@ def part1_migration(tmp: Path) -> None:
 async def part2_store(tmp: Path) -> None:
     """Real DocumentStore: lifecycle, transaction semantics, FTS rebuild."""
     from livingmemory.storage import create_document_store
-    from livingmemory.ports.types import MemoryDoc
 
     db = tmp / "store.db"
     store = create_document_store(str(db))
@@ -188,7 +193,11 @@ async def _part2_body(store) -> None:
 
     await store.initialize()
     report = await store.migrate()
-    check(report is not None, "migrate() returned a schema report", f"to_version={getattr(report, 'to_version', None)}")
+    check(
+        report is not None,
+        "migrate() returned a schema report",
+        f"to_version={getattr(report, 'to_version', None)}",
+    )
 
     doc = MemoryDoc(
         doc_id="live-1",
@@ -202,7 +211,9 @@ async def _part2_body(store) -> None:
     check(isinstance(mid, int) and mid > 0, "upsert returned a row id", f"id={mid}")
 
     got = await store.get(mid)
-    check(got is not None and got.doc_id == "live-1", "get() returns the written document")
+    check(
+        got is not None and got.doc_id == "live-1", "get() returns the written document"
+    )
 
     hits = await store.search_fts("南通", limit=5)
     check(len(hits) >= 1, "search_fts finds the CJK-bigram token", f"hits={len(hits)}")
@@ -214,7 +225,11 @@ async def _part2_body(store) -> None:
         f"total={resumed.total} indexed={resumed.indexed} (resume=True skips rows already indexed)",
     )
     rebuilt = await store.rebuild_fts(batch_size=2, resume=False)
-    check(rebuilt.indexed >= 1, "rebuild_fts(resume=False) rebuilds every row", f"indexed={rebuilt.indexed}")
+    check(
+        rebuilt.indexed >= 1,
+        "rebuild_fts(resume=False) rebuilds every row",
+        f"indexed={rebuilt.indexed}",
+    )
     hits2 = await store.search_fts("南通", limit=5)
     check(len(hits2) >= 1, "search_fts still works after rebuild", f"hits={len(hits2)}")
 
@@ -234,19 +249,26 @@ async def _part2_body(store) -> None:
             raise RuntimeError("forced rollback")
     except RuntimeError as exc:
         raised = exc
-    check(raised is not None, "transaction re-raises the original error", f"error={raised!r}")
+    check(
+        raised is not None,
+        "transaction re-raises the original error",
+        f"error={raised!r}",
+    )
 
     after = await store.get_by_doc_id("rolled-back")
     check(after is None, "transaction rollback discards the row")
 
     health = await store.health()
-    check(bool(health.ok), "health() reports ok", f"journal={health.journal_mode} schema={health.schema_version}")
+    check(
+        bool(health.ok),
+        "health() reports ok",
+        f"journal={health.journal_mode} schema={health.schema_version}",
+    )
 
 
 async def part3_vector(tmp: Path) -> None:
     """Real FAISS VectorIndex on the real store + BM25-only degradation."""
     from livingmemory.storage import create_document_store
-    from livingmemory.vector import FaissVectorIndex, HashingEmbedder
 
     db = tmp / "vector.db"
     store = create_document_store(str(db))
@@ -269,10 +291,20 @@ async def _part3_body(tmp: Path, store) -> None:
         provider=HashingEmbedder(dim=32),
     )
     await index.initialize()
-    check(index.enabled, "vector index enabled with a provider", f"dimension={index.dimension}")
+    check(
+        index.enabled,
+        "vector index enabled with a provider",
+        f"dimension={index.dimension}",
+    )
 
-    report = await index.rebuild([(1, "第一段记忆文本"), (2, "第二段记忆文本")], batch_size=1)
-    check(report.completed and report.processed == 2, "rebuild processed both documents", f"processed={report.processed}")
+    report = await index.rebuild(
+        [(1, "第一段记忆文本"), (2, "第二段记忆文本")], batch_size=1
+    )
+    check(
+        report.completed and report.processed == 2,
+        "rebuild processed both documents",
+        f"processed={report.processed}",
+    )
 
     meta = await index.metadata()
     check(
@@ -318,7 +350,9 @@ def main() -> int:
 
     failed = [r for r in RESULTS if not r[0]]
     print("\n=== SUMMARY ===")
-    print(f"total={len(RESULTS)} passed={len(RESULTS) - len(failed)} failed={len(failed)}")
+    print(
+        f"total={len(RESULTS)} passed={len(RESULTS) - len(failed)} failed={len(failed)}"
+    )
     for _, name, detail in failed:
         print(f"  FAILED: {name} :: {detail}")
     return 1 if failed else 0

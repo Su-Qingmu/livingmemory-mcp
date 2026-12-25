@@ -24,6 +24,7 @@ Error semantics
 * PermissionDeniedError- authorize() with a space or action not granted.
 * TransientError / ClosedError as usual for the async methods.
 """
+
 from __future__ import annotations
 
 from typing import Literal, Protocol, runtime_checkable

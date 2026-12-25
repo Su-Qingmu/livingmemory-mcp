@@ -1,4 +1,5 @@
 """FTS sync, search_fts filters, and rebuild_fts (resumable, idempotent)."""
+
 from __future__ import annotations
 
 import aiosqlite
@@ -18,7 +19,9 @@ async def _fts_rows(store):
         return list(await cursor.fetchall())
 
 
-async def test_upsert_syncs_fts_rowid_and_doc_id(store, doc_factory, match_expr_factory):
+async def test_upsert_syncs_fts_rowid_and_doc_id(
+    store, doc_factory, match_expr_factory
+):
     doc = doc_factory(1, text="南通理工学院附近有好吃的面馆")
     memory_id = await store.upsert(doc)
     rows = await _fts_rows(store)
@@ -45,7 +48,9 @@ async def test_search_fts_does_not_tokenize(store, doc_factory, text_processor):
     assert await store.search_fts(chr(34) + "面条" + chr(34)) == []
 
 
-async def test_search_fts_status_and_space_filters(store, doc_factory, match_expr_factory):
+async def test_search_fts_status_and_space_filters(
+    store, doc_factory, match_expr_factory
+):
     doc1 = doc_factory(3, text="space alpha payload", space_id="alpha")
     doc2 = doc_factory(4, text="space beta payload", space_id="beta")
     id1 = await store.upsert(doc1)
@@ -58,15 +63,17 @@ async def test_search_fts_status_and_space_filters(store, doc_factory, match_exp
     hits = await store.search_fts(expr)
     assert [h.memory_id for h in hits] == [id1]
     # explicit deleted-status query returns nothing (FTS row was removed)
-    assert await store.search_fts(
-        expr, query=DocumentQuery(statuses=("deleted",))
-    ) == []
+    assert (
+        await store.search_fts(expr, query=DocumentQuery(statuses=("deleted",))) == []
+    )
 
 
 async def test_search_fts_limit_and_rank_order(store, doc_factory, match_expr_factory):
     ids = []
     for i in range(5):
-        ids.append(await store.upsert(doc_factory(5 + i, text=f"ranking study target {i}")))
+        ids.append(
+            await store.upsert(doc_factory(5 + i, text=f"ranking study target {i}"))
+        )
     hits = await store.search_fts(match_expr_factory("ranking study target"), limit=3)
     assert len(hits) == 3
     assert all(h.memory_id in ids for h in hits)

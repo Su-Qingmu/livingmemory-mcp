@@ -121,7 +121,9 @@ class BearerTokenMiddleware:
     ) -> None:
         self.app = app
         self.token = token
-        self.protected_prefixes = tuple(p.rstrip("/") or "/" for p in protected_prefixes)
+        self.protected_prefixes = tuple(
+            p.rstrip("/") or "/" for p in protected_prefixes
+        )
 
     def _is_protected(self, path: str) -> bool:
         normalized = path.rstrip("/") or "/"
@@ -136,7 +138,9 @@ class BearerTokenMiddleware:
         scheme, _, value = authorization.partition(" ")
         if scheme.lower() != "bearer" or not value:
             return False
-        return hmac.compare_digest(value.strip().encode("utf-8"), self.token.encode("utf-8"))
+        return hmac.compare_digest(
+            value.strip().encode("utf-8"), self.token.encode("utf-8")
+        )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and self._is_protected(scope.get("path", "")):
@@ -144,7 +148,10 @@ class BearerTokenMiddleware:
             raw = headers.get(b"authorization", b"").decode("latin-1")
             if not self._authorized(raw):
                 response = JSONResponse(
-                    {"error": "unauthorized", "message": "Missing or invalid Bearer token"},
+                    {
+                        "error": "unauthorized",
+                        "message": "Missing or invalid Bearer token",
+                    },
                     status_code=401,
                     headers={"WWW-Authenticate": 'Bearer realm="livingmemory-mcp"'},
                 )
@@ -173,7 +180,9 @@ def build_mcp_only_app(
         transport_security=transport_security or local_transport_security(),
         host="127.0.0.1",
     )
-    app.add_middleware(BearerTokenMiddleware, token=token, protected_prefixes=(MCP_PATH,))
+    app.add_middleware(
+        BearerTokenMiddleware, token=token, protected_prefixes=(MCP_PATH,)
+    )
     return app
 
 
@@ -203,7 +212,9 @@ def build_unified_app(
 
     async def rest_health(request: Request) -> JSONResponse:
         # Mirrors GET /page/external/health from upstream core/external_api_server.py
-        return JSONResponse({"status": "ok", "service": "livingmemory-rest-stub", "vector": "disabled"})
+        return JSONResponse(
+            {"status": "ok", "service": "livingmemory-rest-stub", "vector": "disabled"}
+        )
 
     async def rest_recall(request: Request) -> JSONResponse:
         # Mirrors POST /page/external/recall minimal shape
@@ -211,18 +222,30 @@ def build_unified_app(
             body = await request.json()
         except Exception:
             return JSONResponse(
-                {"status": "error", "code": "invalid_request", "message": "Body must be JSON"},
+                {
+                    "status": "error",
+                    "code": "invalid_request",
+                    "message": "Body must be JSON",
+                },
                 status_code=400,
             )
         if not isinstance(body, dict):
             return JSONResponse(
-                {"status": "error", "code": "invalid_request", "message": "Body must be an object"},
+                {
+                    "status": "error",
+                    "code": "invalid_request",
+                    "message": "Body must be an object",
+                },
                 status_code=400,
             )
         query = str(body.get("query") or "").strip()
         if not query:
             return JSONResponse(
-                {"status": "error", "code": "invalid_request", "message": "query must not be empty"},
+                {
+                    "status": "error",
+                    "code": "invalid_request",
+                    "message": "query must not be empty",
+                },
                 status_code=400,
             )
         return JSONResponse(

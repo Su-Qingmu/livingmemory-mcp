@@ -17,6 +17,7 @@ The adapter constructors are assumed to take the database path as their first
 positional argument; if W1-core chooses a different shape, adjust the two
 `_make_*` helpers - the assertions themselves are frozen-contract derived.
 """
+
 from __future__ import annotations
 
 import inspect
@@ -27,7 +28,12 @@ import pytest
 
 from livingmemory.migrations.documents_importer import DocumentsImporter
 from livingmemory.migrations.legacy_reader import LegacyDatabaseReader
-from livingmemory.ports import CapabilityUnavailableError, DocumentStore, MemoryDoc, VectorIndex
+from livingmemory.ports import (
+    CapabilityUnavailableError,
+    DocumentStore,
+    MemoryDoc,
+    VectorIndex,
+)
 from tests_new.fixtures.legacy_db import (
     EXPECTED_DANGLING,
     EXPECTED_TABLE_ROW_COUNTS,
@@ -154,10 +160,22 @@ async def test_migrate_write_fts_faiss_end_to_end(tmp_path):
         report = await store.migrate()
         assert report.to_version >= 1 and report.checksum_ok
         mid = await store.upsert(
-            MemoryDoc(doc_id="e2e-1", text="番茄工作法安排早晨任务", created_at=1.0, updated_at=1.0, space_id="shared:main")
+            MemoryDoc(
+                doc_id="e2e-1",
+                text="番茄工作法安排早晨任务",
+                created_at=1.0,
+                updated_at=1.0,
+                space_id="shared:main",
+            )
         )
         await store.upsert(
-            MemoryDoc(doc_id="e2e-2", text="部署窗口在每周二", created_at=2.0, updated_at=2.0, space_id="shared:main")
+            MemoryDoc(
+                doc_id="e2e-2",
+                text="部署窗口在每周二",
+                created_at=2.0,
+                updated_at=2.0,
+                space_id="shared:main",
+            )
         )
         hits = await store.search_fts("番茄")
         assert any(h.memory_id == mid for h in hits)
@@ -167,15 +185,21 @@ async def test_migrate_write_fts_faiss_end_to_end(tmp_path):
         await vector.initialize()
         try:
             if provider is not None:
+
                 async def embed(texts):
                     return await provider.embed_texts(texts)
             else:
+
                 async def embed(texts):
-                    return [[float(sum(ord(c) for c in t) % 97) / 97.0] * 8 for t in texts]
+                    return [
+                        [float(sum(ord(c) for c in t) % 97) / 97.0] * 8 for t in texts
+                    ]
 
             rows = [(row.memory_id, row.text) for row in await store.list()]
             rebuild_report = await vector.rebuild(rows, embed=embed)
-            assert rebuild_report.completed is True and rebuild_report.processed == len(rows)
+            assert rebuild_report.completed is True and rebuild_report.processed == len(
+                rows
+            )
             assert vector.enabled is True
             query_vector = (await embed(["番茄工作法安排早晨任务"]))[0]
             vec_hits = await vector.search_by_vector(query_vector, k=2)
@@ -194,7 +218,13 @@ async def test_bm25_only_degradation_end_to_end(tmp_path):
     try:
         await store.migrate()
         mid = await store.upsert(
-            MemoryDoc(doc_id="e2e-bm25", text="无向量模式下的纯 BM25 检索", created_at=1.0, updated_at=1.0, space_id="shared:main")
+            MemoryDoc(
+                doc_id="e2e-bm25",
+                text="无向量模式下的纯 BM25 检索",
+                created_at=1.0,
+                updated_at=1.0,
+                space_id="shared:main",
+            )
         )
         hits = await store.search_fts("BM25")
         assert any(h.memory_id == mid for h in hits)
@@ -215,6 +245,7 @@ async def test_bm25_only_degradation_end_to_end(tmp_path):
     finally:
         await store.close()
 
+
 # ---------------------------------------------------------------------------
 # M1.5 batch (ADR-023): full-table migration end to end
 # ---------------------------------------------------------------------------
@@ -233,7 +264,7 @@ def _require_migration_capability(target):
     missing = missing_migration_capabilities(target)
     if missing:
         pytest.skip(
-            MIGRATION_CAPABILITY_REASON + " (missing: %s)" % ", ".join(missing)
+            MIGRATION_CAPABILITY_REASON + " (missing: {})".format(", ".join(missing))
         )
 
 
@@ -268,12 +299,17 @@ async def test_full_table_migration_end_to_end(tmp_path):
 
         # 3) rebuild the two ported FTS indexes from their base tables
         atoms_indexed = await store.rebuild_fts_table("memory_atoms_fts")
-        entries_indexed = await store.rebuild_fts_table("livingmemory_graph_entries_fts")
+        entries_indexed = await store.rebuild_fts_table(
+            "livingmemory_graph_entries_fts"
+        )
     finally:
         await store.close()
 
     # 4) reconciliation + FTS hits (read after close: no WAL contention)
-    with closing(open_readonly(legacy_path)) as src, closing(open_readonly(target_path)) as dst:
+    with (
+        closing(open_readonly(legacy_path)) as src,
+        closing(open_readonly(target_path)) as dst,
+    ):
         legacy_ids = dict(src.execute("SELECT id, doc_id FROM documents").fetchall())
         target_ids = dict(dst.execute("SELECT id, doc_id FROM documents").fetchall())
         # atoms.parent_memory_id points into the documents id space
@@ -285,7 +321,10 @@ async def test_full_table_migration_end_to_end(tmp_path):
         counts = dangling_counts(dst)
         assert counts == EXPECTED_DANGLING
 
-        assert fts_row_count(dst, "memory_atoms_fts") == EXPECTED_TABLE_ROW_COUNTS["memory_atoms"]
+        assert (
+            fts_row_count(dst, "memory_atoms_fts")
+            == EXPECTED_TABLE_ROW_COUNTS["memory_atoms"]
+        )
         assert (
             fts_row_count(dst, "livingmemory_graph_entries_fts")
             == EXPECTED_TABLE_ROW_COUNTS["graph_entries"]
@@ -293,7 +332,9 @@ async def test_full_table_migration_end_to_end(tmp_path):
         # FTS hit: atom 4 ("使用 faiss 建索引时注意维度一致")
         assert 4 in fts_match_ids(dst, "memory_atoms_fts", "atom_id", '"faiss"')
         # FTS hit: graph entry 2 ("项目 LM-MCP 使用 faiss 建立向量索引")
-        assert 2 in fts_match_ids(dst, "livingmemory_graph_entries_fts", "entry_id", '"faiss"')
+        assert 2 in fts_match_ids(
+            dst, "livingmemory_graph_entries_fts", "entry_id", '"faiss"'
+        )
 
     assert atoms_indexed == EXPECTED_TABLE_ROW_COUNTS["memory_atoms"]
     assert entries_indexed == EXPECTED_TABLE_ROW_COUNTS["graph_entries"]

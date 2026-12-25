@@ -23,6 +23,7 @@ Design notes
   document) are removed first.
 * Errors are translated to the frozen taxonomy via storage.errors.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -30,8 +31,9 @@ import contextlib
 import json
 import sqlite3
 import time
+from collections.abc import AsyncIterator, Callable, Sequence
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Sequence
+from typing import Any
 
 import aiosqlite
 
@@ -62,6 +64,8 @@ from .connection import open_connection, resolve_journal_mode
 from .errors import translate_storage_error
 from .legacy_import import (
     import_legacy_rows as _import_legacy_rows,
+)
+from .legacy_import import (
     rebuild_fts_table as _rebuild_fts_table,
 )
 from .logging import logger
@@ -88,7 +92,9 @@ _DOC_WRITE_COLUMNS = (
     "valid_from, valid_to, tx_from, tx_to, observed_at, origin, source_agent, confidence, metadata"
 )
 
-_DOC_WRITE_ASSIGNMENTS = ", ".join(column + " = ?" for column in _DOC_WRITE_COLUMNS.split(", "))
+_DOC_WRITE_ASSIGNMENTS = ", ".join(
+    column + " = ?" for column in _DOC_WRITE_COLUMNS.split(", ")
+)
 
 _FTS_TABLE = "livingmemory_memories_fts"
 _FTS_UPSERT_SQL = (
@@ -96,12 +102,31 @@ _FTS_UPSERT_SQL = (
 )
 
 # Physical columns update_fields() may touch (metadata is merge-only).
-_UPDATABLE_COLUMNS = frozenset({
-    "text", "space_id", "persona_id", "session_id", "importance", "status",
-    "access_count", "last_access_time", "superseded_by", "superseded_at",
-    "valid_from", "valid_to", "tx_from", "tx_to", "observed_at", "origin",
-    "source_agent", "confidence", "created_at", "updated_at", "metadata",
-})
+_UPDATABLE_COLUMNS = frozenset(
+    {
+        "text",
+        "space_id",
+        "persona_id",
+        "session_id",
+        "importance",
+        "status",
+        "access_count",
+        "last_access_time",
+        "superseded_by",
+        "superseded_at",
+        "valid_from",
+        "valid_to",
+        "tx_from",
+        "tx_to",
+        "observed_at",
+        "origin",
+        "source_agent",
+        "confidence",
+        "created_at",
+        "updated_at",
+        "metadata",
+    }
+)
 
 
 def _is_number(value: object) -> bool:
@@ -124,10 +149,29 @@ def _parse_metadata(raw: object) -> dict[str, Any]:
 
 def _row_to_doc(row: tuple) -> MemoryDoc:
     (
-        memory_id, doc_id, text, created_at, updated_at, space_id, persona_id,
-        session_id, importance, status, access_count, last_access_time,
-        superseded_by, superseded_at, valid_from, valid_to, tx_from, tx_to,
-        observed_at, origin, source_agent, confidence, metadata_json,
+        memory_id,
+        doc_id,
+        text,
+        created_at,
+        updated_at,
+        space_id,
+        persona_id,
+        session_id,
+        importance,
+        status,
+        access_count,
+        last_access_time,
+        superseded_by,
+        superseded_at,
+        valid_from,
+        valid_to,
+        tx_from,
+        tx_to,
+        observed_at,
+        origin,
+        source_agent,
+        confidence,
+        metadata_json,
     ) = row
     return MemoryDoc(
         doc_id=doc_id,
@@ -177,19 +221,32 @@ def _validate_doc(doc: object) -> None:
         not _is_number(doc.confidence) or not 0.0 <= float(doc.confidence) <= 1.0
     ):
         raise InvalidRequestError("confidence must be a number within [0, 1] or None")
-    if isinstance(doc.access_count, bool) or not isinstance(doc.access_count, int) or doc.access_count < 0:
+    if (
+        isinstance(doc.access_count, bool)
+        or not isinstance(doc.access_count, int)
+        or doc.access_count < 0
+    ):
         raise InvalidRequestError("access_count must be a non-negative integer")
     if doc.memory_id is not None and (
-        isinstance(doc.memory_id, bool) or not isinstance(doc.memory_id, int) or doc.memory_id <= 0
+        isinstance(doc.memory_id, bool)
+        or not isinstance(doc.memory_id, int)
+        or doc.memory_id <= 0
     ):
         raise InvalidRequestError("memory_id must be a positive integer or None")
     if doc.superseded_by is not None and (
-        isinstance(doc.superseded_by, bool) or not isinstance(doc.superseded_by, int) or doc.superseded_by <= 0
+        isinstance(doc.superseded_by, bool)
+        or not isinstance(doc.superseded_by, int)
+        or doc.superseded_by <= 0
     ):
         raise InvalidRequestError("superseded_by must be a positive integer or None")
     for name in (
-        "observed_at", "valid_from", "valid_to", "tx_from", "tx_to",
-        "superseded_at", "last_access_time",
+        "observed_at",
+        "valid_from",
+        "valid_to",
+        "tx_from",
+        "tx_to",
+        "superseded_at",
+        "last_access_time",
     ):
         value = getattr(doc, name)
         if value is not None and not _is_number(value):
@@ -226,12 +283,24 @@ def _write_values(doc: MemoryDoc, now: float, existing: MemoryDoc | None) -> tup
         created_at = doc.created_at
         tx_from = doc.tx_from if doc.tx_from is not None else existing.tx_from
         tx_to = doc.tx_to if doc.tx_to is not None else existing.tx_to
-        valid_from = doc.valid_from if doc.valid_from is not None else existing.valid_from
+        valid_from = (
+            doc.valid_from if doc.valid_from is not None else existing.valid_from
+        )
         valid_to = doc.valid_to if doc.valid_to is not None else existing.valid_to
-        superseded_by = doc.superseded_by if doc.superseded_by is not None else existing.superseded_by
-        superseded_at = doc.superseded_at if doc.superseded_at is not None else existing.superseded_at
+        superseded_by = (
+            doc.superseded_by
+            if doc.superseded_by is not None
+            else existing.superseded_by
+        )
+        superseded_at = (
+            doc.superseded_at
+            if doc.superseded_at is not None
+            else existing.superseded_at
+        )
         last_access_time = (
-            doc.last_access_time if doc.last_access_time is not None else existing.last_access_time
+            doc.last_access_time
+            if doc.last_access_time is not None
+            else existing.last_access_time
         )
     return (
         doc.doc_id,
@@ -263,11 +332,15 @@ def _validate_statuses(statuses: object) -> tuple[str, ...]:
     if statuses is None:
         return ("active",)
     if isinstance(statuses, str):
-        raise InvalidRequestError("statuses must be a sequence of status strings, not a bare string")
+        raise InvalidRequestError(
+            "statuses must be a sequence of status strings, not a bare string"
+        )
     try:
         items = tuple(statuses)
     except TypeError as exc:
-        raise InvalidRequestError("statuses must be an iterable of status strings") from exc
+        raise InvalidRequestError(
+            "statuses must be an iterable of status strings"
+        ) from exc
     out: list[str] = []
     for item in items:
         if item not in VALID_STATUSES:
@@ -291,21 +364,21 @@ def _build_filters(query: DocumentQuery | None) -> tuple[str, list[Any]]:
     if q.include_superseded and "superseded" not in effective:
         effective.append("superseded")
     if effective and set(effective) != VALID_STATUSES:
-        clauses.append("status IN (%s)" % ", ".join("?" * len(effective)))
+        clauses.append("status IN ({})".format(", ".join("?" * len(effective))))
         params.extend(effective)
     if q.space_ids:
         spaces = list(dict.fromkeys(q.space_ids))
         for space in spaces:
             if not isinstance(space, str) or not space:
                 raise InvalidRequestError("space_ids must contain non-empty strings")
-        clauses.append("space_id IN (%s)" % ", ".join("?" * len(spaces)))
+        clauses.append("space_id IN ({})".format(", ".join("?" * len(spaces))))
         params.extend(spaces)
     if q.session_ids:
         sessions = list(dict.fromkeys(q.session_ids))
         for session in sessions:
             if not isinstance(session, str) or not session:
                 raise InvalidRequestError("session_ids must contain non-empty strings")
-        clauses.append("session_id IN (%s)" % ", ".join("?" * len(sessions)))
+        clauses.append("session_id IN ({})".format(", ".join("?" * len(sessions))))
         params.extend(sessions)
     if q.persona_id is not None:
         if not isinstance(q.persona_id, str) or not q.persona_id:
@@ -317,7 +390,7 @@ def _build_filters(query: DocumentQuery | None) -> tuple[str, list[Any]]:
         for origin in origins:
             if origin not in VALID_ORIGINS:
                 raise InvalidRequestError(f"unknown origin {origin!r}")
-        clauses.append("origin IN (%s)" % ", ".join("?" * len(origins)))
+        clauses.append("origin IN ({})".format(", ".join("?" * len(origins))))
         params.extend(origins)
     if q.before is not None:
         before = q.before
@@ -342,8 +415,14 @@ def _build_filters(query: DocumentQuery | None) -> tuple[str, list[Any]]:
             clauses.append(f"{column} {op} ?")
             params.append(float(value))
     if q.after_id is not None:
-        if isinstance(q.after_id, bool) or not isinstance(q.after_id, int) or q.after_id < 0:
-            raise InvalidRequestError("query.after_id must be a non-negative integer or None")
+        if (
+            isinstance(q.after_id, bool)
+            or not isinstance(q.after_id, int)
+            or q.after_id < 0
+        ):
+            raise InvalidRequestError(
+                "query.after_id must be a non-negative integer or None"
+            )
         clauses.append("id > ?")
         params.append(int(q.after_id))
     where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
@@ -364,17 +443,32 @@ def _validate_column_value(key: str, value: object) -> None:
         if value is not None and value not in VALID_ORIGINS:
             raise InvalidRequestError(f"unknown origin {value!r}")
     elif key == "confidence":
-        if value is not None and (not _is_number(value) or not 0.0 <= float(value) <= 1.0):
-            raise InvalidRequestError("confidence must be a number within [0, 1] or None")
+        if value is not None and (
+            not _is_number(value) or not 0.0 <= float(value) <= 1.0
+        ):
+            raise InvalidRequestError(
+                "confidence must be a number within [0, 1] or None"
+            )
     elif key == "access_count":
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise InvalidRequestError("access_count must be a non-negative integer")
     elif key == "superseded_by":
-        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value <= 0):
-            raise InvalidRequestError("superseded_by must be a positive integer or None")
+        if value is not None and (
+            isinstance(value, bool) or not isinstance(value, int) or value <= 0
+        ):
+            raise InvalidRequestError(
+                "superseded_by must be a positive integer or None"
+            )
     elif key in (
-        "created_at", "updated_at", "last_access_time", "superseded_at",
-        "valid_from", "valid_to", "tx_from", "tx_to", "observed_at",
+        "created_at",
+        "updated_at",
+        "last_access_time",
+        "superseded_at",
+        "valid_from",
+        "valid_to",
+        "tx_from",
+        "tx_to",
+        "observed_at",
     ):
         if value is not None and not _is_number(value):
             raise InvalidRequestError(f"{key} must be a number or None")
@@ -388,7 +482,9 @@ class _TxHandle:
 
     __slots__ = ("_store", "_task", "_generation", "_active")
 
-    def __init__(self, store: "SQLiteDocumentStore", task: asyncio.Task, generation: int) -> None:
+    def __init__(
+        self, store: SQLiteDocumentStore, task: asyncio.Task, generation: int
+    ) -> None:
         self._store = store
         self._task = task
         self._generation = generation
@@ -407,7 +503,7 @@ class _WriteTransaction:
 
     __slots__ = ("_store", "_handle")
 
-    def __init__(self, store: "SQLiteDocumentStore") -> None:
+    def __init__(self, store: SQLiteDocumentStore) -> None:
         self._store = store
         self._handle: _TxHandle | None = None
 
@@ -489,7 +585,12 @@ class SQLiteDocumentStore:
     # -- infrastructure -----------------------------------------------------
 
     def _ensure_open(self) -> None:
-        if not self._initialized or self._closed or self._writer is None or self._reader is None:
+        if (
+            not self._initialized
+            or self._closed
+            or self._writer is None
+            or self._reader is None
+        ):
             raise ClosedError(
                 "document store is not initialized (initialize() first) or has been closed"
             )
@@ -664,7 +765,9 @@ class SQLiteDocumentStore:
         if self._closed or not self._initialized:
             return
         if self._writer_task is not None or self._tx_reserved:
-            raise ClosedError("cannot close the document store while a write transaction is active")
+            raise ClosedError(
+                "cannot close the document store while a write transaction is active"
+            )
         self._closed = True
         self._initialized = False
         writer, reader = self._writer, self._reader
@@ -688,7 +791,9 @@ class SQLiteDocumentStore:
     async def migrate(self) -> SchemaMigrationReport:
         """Apply pending lm_schema_version migrations (safe on every start)."""
         self._ensure_open()
-        return await apply_migrations(self._db_path, busy_timeout_ms=self._busy_timeout_ms)
+        return await apply_migrations(
+            self._db_path, busy_timeout_ms=self._busy_timeout_ms
+        )
 
     def transaction(self) -> _WriteTransaction:
         """Open the single write transaction (BEGIN IMMEDIATE).
@@ -713,11 +818,11 @@ class SQLiteDocumentStore:
         values = _write_values(doc, now, None)
         placeholders = ", ".join("?" * len(values))
         if explicit_id is None:
-            sql = f"INSERT INTO documents ({_DOC_WRITE_COLUMNS}) VALUES ({placeholders})"
+            sql = (
+                f"INSERT INTO documents ({_DOC_WRITE_COLUMNS}) VALUES ({placeholders})"
+            )
             return await self._execute_insert(conn, sql, values)
-        sql = (
-            f"INSERT INTO documents (id, {_DOC_WRITE_COLUMNS}) VALUES (?, {placeholders})"
-        )
+        sql = f"INSERT INTO documents (id, {_DOC_WRITE_COLUMNS}) VALUES (?, {placeholders})"
         return await self._execute_insert(conn, sql, (explicit_id, *values))
 
     async def _upsert_core(
@@ -742,7 +847,9 @@ class SQLiteDocumentStore:
                     (*values, memory_id),
                 )
             else:
-                memory_id = await self._insert_doc(conn, doc, now, explicit_id=int(doc.memory_id))
+                memory_id = await self._insert_doc(
+                    conn, doc, now, explicit_id=int(doc.memory_id)
+                )
         else:
             row = await self._fetchone(
                 conn,
@@ -810,7 +917,11 @@ class SQLiteDocumentStore:
         tx: TxHandle | None = None,
     ) -> bool:
         self._ensure_open()
-        if isinstance(memory_id, bool) or not isinstance(memory_id, int) or memory_id <= 0:
+        if (
+            isinstance(memory_id, bool)
+            or not isinstance(memory_id, int)
+            or memory_id <= 0
+        ):
             raise InvalidRequestError("memory_id must be a positive integer")
         if not isinstance(fields, dict):
             raise InvalidRequestError("fields must be a dict of column values")
@@ -825,7 +936,9 @@ class SQLiteDocumentStore:
             value = fields[key]
             if key == "metadata":
                 if not isinstance(value, dict):
-                    raise InvalidRequestError("metadata must be a dict (merged into the stored value)")
+                    raise InvalidRequestError(
+                        "metadata must be a dict (merged into the stored value)"
+                    )
                 continue
             _validate_column_value(key, value)
             assignments.append(f"{key} = ?")
@@ -853,7 +966,9 @@ class SQLiteDocumentStore:
                 (*params, memory_id),
             )
             if processed is not None:
-                await self._execute(conn, _FTS_UPSERT_SQL, (memory_id, memory_id, processed))
+                await self._execute(
+                    conn, _FTS_UPSERT_SQL, (memory_id, memory_id, processed)
+                )
             return True
 
         if tx is None:
@@ -875,7 +990,11 @@ class SQLiteDocumentStore:
         for item in ids:
             if isinstance(item, bool) or not isinstance(item, int) or item <= 0:
                 raise InvalidRequestError("memory_ids must contain positive integers")
-        if isinstance(increment, bool) or not isinstance(increment, int) or increment < 0:
+        if (
+            isinstance(increment, bool)
+            or not isinstance(increment, int)
+            or increment < 0
+        ):
             raise InvalidRequestError("increment must be a non-negative integer")
         if access_time is not None and not _is_number(access_time):
             raise InvalidRequestError("access_time must be a number or None")
@@ -905,12 +1024,18 @@ class SQLiteDocumentStore:
         self, memory_id: int, *, hard: bool = False, tx: TxHandle | None = None
     ) -> bool:
         self._ensure_open()
-        if isinstance(memory_id, bool) or not isinstance(memory_id, int) or memory_id <= 0:
+        if (
+            isinstance(memory_id, bool)
+            or not isinstance(memory_id, int)
+            or memory_id <= 0
+        ):
             raise InvalidRequestError("memory_id must be a positive integer")
 
         async def core(conn: aiosqlite.Connection) -> bool:
             if hard:
-                await self._execute(conn, f"DELETE FROM {_FTS_TABLE} WHERE rowid = ?", (memory_id,))
+                await self._execute(
+                    conn, f"DELETE FROM {_FTS_TABLE} WHERE rowid = ?", (memory_id,)
+                )
                 affected = await self._execute_rowcount(
                     conn, "DELETE FROM documents WHERE id = ?", (memory_id,)
                 )
@@ -921,7 +1046,9 @@ class SQLiteDocumentStore:
                 ("deleted", time.time(), memory_id),
             )
             if affected:
-                await self._execute(conn, f"DELETE FROM {_FTS_TABLE} WHERE rowid = ?", (memory_id,))
+                await self._execute(
+                    conn, f"DELETE FROM {_FTS_TABLE} WHERE rowid = ?", (memory_id,)
+                )
             return affected > 0
 
         if tx is None:
@@ -932,9 +1059,15 @@ class SQLiteDocumentStore:
 
     # -- reads ----------------------------------------------------------------
 
-    async def get(self, memory_id: int, *, tx: TxHandle | None = None) -> MemoryDoc | None:
+    async def get(
+        self, memory_id: int, *, tx: TxHandle | None = None
+    ) -> MemoryDoc | None:
         self._ensure_open()
-        if isinstance(memory_id, bool) or not isinstance(memory_id, int) or memory_id <= 0:
+        if (
+            isinstance(memory_id, bool)
+            or not isinstance(memory_id, int)
+            or memory_id <= 0
+        ):
             raise InvalidRequestError("memory_id must be a positive integer")
         conn = self._conn_for(tx)
         row = await self._fetchone(
@@ -942,7 +1075,9 @@ class SQLiteDocumentStore:
         )
         return _row_to_doc(row) if row is not None else None
 
-    async def get_by_doc_id(self, doc_id: str, *, tx: TxHandle | None = None) -> MemoryDoc | None:
+    async def get_by_doc_id(
+        self, doc_id: str, *, tx: TxHandle | None = None
+    ) -> MemoryDoc | None:
         self._ensure_open()
         if not isinstance(doc_id, str) or not doc_id:
             raise InvalidRequestError("doc_id must be a non-empty string")
@@ -988,7 +1123,9 @@ class SQLiteDocumentStore:
                 or not isinstance(effective_query.limit, int)
                 or effective_query.limit < 0
             ):
-                raise InvalidRequestError("query.limit must be a non-negative integer or None")
+                raise InvalidRequestError(
+                    "query.limit must be a non-negative integer or None"
+                )
             limit_sql = " LIMIT ?"
             params = [*params, int(effective_query.limit)]
         conn = self._conn_for(tx)
@@ -1005,7 +1142,11 @@ class SQLiteDocumentStore:
         """Streaming read ordered by id ASC; validates eagerly, batches internally."""
         self._ensure_open()
         where, params = _build_filters(query)
-        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
+        if (
+            isinstance(batch_size, bool)
+            or not isinstance(batch_size, int)
+            or batch_size <= 0
+        ):
             raise InvalidRequestError("batch_size must be a positive integer")
         return self._iterate_ascending(where, params, int(batch_size))
 
@@ -1061,9 +1202,7 @@ class SQLiteDocumentStore:
             f"SELECT {_FTS_TABLE}.rowid AS memory_id, bm25({_FTS_TABLE}) AS score "
             f"FROM {_FTS_TABLE} "
             "JOIN documents AS d ON d.id = " + _FTS_TABLE + ".rowid"
-            f" WHERE {_FTS_TABLE} MATCH ?"
-            + filter_sql
-            + " ORDER BY score ASC LIMIT ?"
+            f" WHERE {_FTS_TABLE} MATCH ?" + filter_sql + " ORDER BY score ASC LIMIT ?"
         )
         conn = self._conn_for(tx)
         try:
@@ -1071,7 +1210,9 @@ class SQLiteDocumentStore:
         except TransientError as exc:
             lowered = str(exc).lower()
             if "fts5: syntax error" in lowered:
-                raise InvalidRequestError(f"malformed FTS match expression: {exc}") from exc
+                raise InvalidRequestError(
+                    f"malformed FTS match expression: {exc}"
+                ) from exc
             raise
         return [FtsHit(memory_id=int(row[0]), rank=float(row[1])) for row in rows]
 
@@ -1091,13 +1232,19 @@ class SQLiteDocumentStore:
         idempotent via INSERT OR REPLACE keyed by rowid = memory id.
         """
         self._ensure_open()
-        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
+        if (
+            isinstance(batch_size, bool)
+            or not isinstance(batch_size, int)
+            or batch_size <= 0
+        ):
             raise InvalidRequestError("batch_size must be a positive integer")
         if on_progress is not None and not callable(on_progress):
             raise InvalidRequestError("on_progress must be callable")
         started = time.monotonic()
         total_row = await self._fetchone(
-            self._reader, "SELECT COUNT(*) FROM documents WHERE status <> ?", ("deleted",)
+            self._reader,
+            "SELECT COUNT(*) FROM documents WHERE status <> ?",
+            ("deleted",),
         )
         total = int(total_row[0]) if total_row is not None else 0
 
@@ -1177,7 +1324,11 @@ class SQLiteDocumentStore:
         self._ensure_open()
         conn = self._reader
         quick_row = await self._fetchone(conn, "PRAGMA quick_check(1)")
-        integrity = str(quick_row[0]) if quick_row is not None and quick_row[0] is not None else "unknown"
+        integrity = (
+            str(quick_row[0])
+            if quick_row is not None and quick_row[0] is not None
+            else "unknown"
+        )
         journal_row = await self._fetchone(conn, "PRAGMA journal_mode")
         journal = (
             str(journal_row[0]).upper()
@@ -1218,13 +1369,21 @@ class SQLiteDocumentStore:
             raise InvalidRequestError("version must be a non-empty string")
         if not isinstance(meta.fingerprint, str) or not meta.fingerprint:
             raise InvalidRequestError("fingerprint must be a non-empty string")
-        if isinstance(meta.dimension, bool) or not isinstance(meta.dimension, int) or meta.dimension <= 0:
+        if (
+            isinstance(meta.dimension, bool)
+            or not isinstance(meta.dimension, int)
+            or meta.dimension <= 0
+        ):
             raise InvalidRequestError("dimension must be a positive integer")
         if meta.state not in VALID_GENERATION_STATES:
             raise InvalidRequestError(f"unknown generation state {meta.state!r}")
         if not _is_number(meta.created_at):
             raise InvalidRequestError("created_at must be a number")
-        if isinstance(meta.count, bool) or not isinstance(meta.count, int) or meta.count < 0:
+        if (
+            isinstance(meta.count, bool)
+            or not isinstance(meta.count, int)
+            or meta.count < 0
+        ):
             raise InvalidRequestError("count must be a non-negative integer")
         return meta
 
@@ -1271,19 +1430,37 @@ class SQLiteDocumentStore:
         tx: TxHandle | None = None,
     ) -> None:
         self._ensure_open()
-        if isinstance(generation, bool) or not isinstance(generation, int) or generation <= 0:
+        if (
+            isinstance(generation, bool)
+            or not isinstance(generation, int)
+            or generation <= 0
+        ):
             raise InvalidRequestError("generation must be a positive integer")
         if state is not None and state not in VALID_GENERATION_STATES:
             raise InvalidRequestError(f"unknown generation state {state!r}")
-        if built_count is not None and (isinstance(built_count, bool) or not isinstance(built_count, int) or built_count < 0):
+        if built_count is not None and (
+            isinstance(built_count, bool)
+            or not isinstance(built_count, int)
+            or built_count < 0
+        ):
             raise InvalidRequestError("built_count must be a non-negative integer")
-        if total_count is not None and (isinstance(total_count, bool) or not isinstance(total_count, int) or total_count < 0):
+        if total_count is not None and (
+            isinstance(total_count, bool)
+            or not isinstance(total_count, int)
+            or total_count < 0
+        ):
             raise InvalidRequestError("total_count must be a non-negative integer")
-        if last_memory_id is not None and (isinstance(last_memory_id, bool) or not isinstance(last_memory_id, int) or last_memory_id < 0):
+        if last_memory_id is not None and (
+            isinstance(last_memory_id, bool)
+            or not isinstance(last_memory_id, int)
+            or last_memory_id < 0
+        ):
             # Cursor semantics (ADR-017): 0 means "nothing processed yet" and is a
             # valid checkpoint; the VectorIndex adapter filters the remaining
             # source rows with `memory_id > last_memory_id`.
-            raise InvalidRequestError("last_memory_id must be a non-negative integer or None")
+            raise InvalidRequestError(
+                "last_memory_id must be a non-negative integer or None"
+            )
         if vector_updated_at is not None and not _is_number(vector_updated_at):
             raise InvalidRequestError("vector_updated_at must be a number or None")
         if error is not None and not isinstance(error, str):
@@ -1310,7 +1487,11 @@ class SQLiteDocumentStore:
             params.append(error)
         if not sets:
             return
-        sql = "UPDATE vector_index_generations SET " + ", ".join(sets) + " WHERE generation = ?"
+        sql = (
+            "UPDATE vector_index_generations SET "
+            + ", ".join(sets)
+            + " WHERE generation = ?"
+        )
         if tx is None:
             async with self._atomic_write() as conn:
                 await self._execute(conn, sql, (*params, generation))
@@ -1322,7 +1503,11 @@ class SQLiteDocumentStore:
         self, generation: int, *, tx: TxHandle | None = None
     ) -> None:
         self._ensure_open()
-        if isinstance(generation, bool) or not isinstance(generation, int) or generation <= 0:
+        if (
+            isinstance(generation, bool)
+            or not isinstance(generation, int)
+            or generation <= 0
+        ):
             raise InvalidRequestError("generation must be a positive integer")
 
         async def core(conn: aiosqlite.Connection) -> None:
@@ -1349,9 +1534,19 @@ class SQLiteDocumentStore:
     @staticmethod
     def _generation_row_to_meta(row: tuple) -> IndexMetadata:
         (
-            generation, embedding_model, dimension, index_version, fingerprint,
-            state, created_at, activated_at, vector_updated_at, built_count,
-            total_count, last_memory_id, error,
+            generation,
+            embedding_model,
+            dimension,
+            index_version,
+            fingerprint,
+            state,
+            created_at,
+            activated_at,
+            vector_updated_at,
+            built_count,
+            total_count,
+            last_memory_id,
+            error,
         ) = row
         del activated_at, total_count, last_memory_id, error  # not part of the DTO
         return IndexMetadata(
@@ -1371,7 +1566,9 @@ class SQLiteDocumentStore:
     ) -> IndexMetadata | None:
         self._ensure_open()
         if generation is not None and (
-            isinstance(generation, bool) or not isinstance(generation, int) or generation <= 0
+            isinstance(generation, bool)
+            or not isinstance(generation, int)
+            or generation <= 0
         ):
             raise InvalidRequestError("generation must be a positive integer or None")
         conn = self._conn_for(tx)
@@ -1405,7 +1602,7 @@ class SQLiteDocumentStore:
                 if state not in VALID_GENERATION_STATES:
                     raise InvalidRequestError(f"unknown generation state {state!r}")
             if state_list:
-                where = " WHERE state IN (%s)" % ", ".join("?" * len(state_list))
+                where = " WHERE state IN ({})".format(", ".join("?" * len(state_list)))
                 params.extend(state_list)
         rows = await self._fetchall(
             self._reader,
@@ -1420,7 +1617,11 @@ class SQLiteDocumentStore:
         self, generation: int, *, tx: TxHandle | None = None
     ) -> bool:
         self._ensure_open()
-        if isinstance(generation, bool) or not isinstance(generation, int) or generation <= 0:
+        if (
+            isinstance(generation, bool)
+            or not isinstance(generation, int)
+            or generation <= 0
+        ):
             raise InvalidRequestError("generation must be a positive integer")
 
         async def core(conn: aiosqlite.Connection) -> bool:
@@ -1482,9 +1683,7 @@ class SQLiteDocumentStore:
     ) -> list[int]:
         """Insert the memory atoms owned by one memory document (ADR-026)."""
         self._ensure_open()
-        return await _atom_store.insert_many(
-            self, atoms, tx=tx
-        )
+        return await _atom_store.insert_many(self, atoms, tx=tx)
 
     async def list_atoms_by_parent(
         self,
@@ -1557,9 +1756,7 @@ class SQLiteDocumentStore:
         duplicates a row.  Returns the number of indexed rows.
         """
         self._ensure_open()
-        return await _rebuild_fts_table(
-            self, fts_table, batch_size=batch_size, tx=tx
-        )
+        return await _rebuild_fts_table(self, fts_table, batch_size=batch_size, tx=tx)
 
     # -- graph artifacts (W2b2 batch; ADR-027) ---------------------------
     # The graph SQL lives in storage/graph_store.py; the port methods only
@@ -1586,9 +1783,7 @@ class SQLiteDocumentStore:
     ) -> int:
         """Delete the graph artifacts of one memory (ADR-027)."""
         self._ensure_open()
-        return await _graph_store.delete_graph_for_memory(
-            self, source_memory_id, tx=tx
-        )
+        return await _graph_store.delete_graph_for_memory(self, source_memory_id, tx=tx)
 
     async def search_graph_entries(
         self,
@@ -1652,9 +1847,7 @@ class SQLiteDocumentStore:
     ) -> list[int]:
         """Adjacent node ids through active edges (ADR-027)."""
         self._ensure_open()
-        return await _graph_store.neighbor_node_ids(
-            self, node_ids, limit=limit, tx=tx
-        )
+        return await _graph_store.neighbor_node_ids(self, node_ids, limit=limit, tx=tx)
 
     async def graph_stats(self, *, tx: TxHandle | None = None) -> dict[str, int]:
         """Counts of graph nodes / edges / entries (ADR-027)."""
@@ -1675,7 +1868,11 @@ def create_document_store(
     """
     if not isinstance(db_path, str) or not db_path.strip():
         raise InvalidRequestError("db_path must be a non-empty string")
-    if isinstance(busy_timeout_ms, bool) or not isinstance(busy_timeout_ms, int) or busy_timeout_ms <= 0:
+    if (
+        isinstance(busy_timeout_ms, bool)
+        or not isinstance(busy_timeout_ms, int)
+        or busy_timeout_ms <= 0
+    ):
         raise InvalidRequestError("busy_timeout_ms must be a positive integer")
     if text_processor is not None and not callable(
         getattr(text_processor, "preprocess_for_bm25", None)

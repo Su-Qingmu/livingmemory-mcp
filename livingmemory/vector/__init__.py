@@ -11,6 +11,7 @@ Gate rules honoured here:
 * no provider is active by default; without faiss or a provider the adapter
   reports enabled=False and the service runs BM25-only (ADR-016).
 """
+
 from __future__ import annotations
 
 from .embedding import EmbeddingProvider, HashingEmbedder, OpenAICompatEmbedder

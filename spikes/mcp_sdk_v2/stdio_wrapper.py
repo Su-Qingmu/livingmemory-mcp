@@ -33,7 +33,9 @@ def _log(message: str) -> None:
     print(f"[livingmemory-stdio-spike] {message}", file=sys.stderr, flush=True)
 
 
-def _api_request(method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+def _api_request(
+    method: str, path: str, payload: dict[str, Any] | None = None
+) -> dict[str, Any]:
     base = os.environ.get("LM_SPIKE_REST_BASE", "").strip().rstrip("/")
     if not base:
         raise RuntimeError("LM_SPIKE_REST_BASE is not set")
@@ -52,9 +54,13 @@ def _api_request(method: str, path: str, payload: dict[str, Any] | None = None) 
             body = response.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"REST {method} {path} failed: HTTP {exc.code} {detail}") from exc
+        raise RuntimeError(
+            f"REST {method} {path} failed: HTTP {exc.code} {detail}"
+        ) from exc
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"Cannot reach authoritative REST API at {url}: {exc.reason}") from exc
+        raise RuntimeError(
+            f"Cannot reach authoritative REST API at {url}: {exc.reason}"
+        ) from exc
     parsed = json.loads(body or "{}")
     if not isinstance(parsed, dict):
         raise RuntimeError("REST API returned a non-object payload")

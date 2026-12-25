@@ -1,15 +1,9 @@
 """Shared fixtures for the graph layer tests (W2b2)."""
-from __future__ import annotations
 
-import sys
-from pathlib import Path
+from __future__ import annotations
 
 import pytest
 import pytest_asyncio
-
-WORKTREE_ROOT = Path(__file__).resolve().parents[2]
-if str(WORKTREE_ROOT) not in sys.path:
-    sys.path.insert(0, str(WORKTREE_ROOT))
 
 from livingmemory.engine.service import MemoryService
 from livingmemory.kernel.text_processor import TextProcessor
@@ -26,7 +20,9 @@ def text_processor() -> TextProcessor:
 @pytest_asyncio.fixture()
 async def store(tmp_path, text_processor):
     """A migrated DocumentStore with the graph tables in place."""
-    st = create_document_store(str(tmp_path / "graph.db"), text_processor=text_processor)
+    st = create_document_store(
+        str(tmp_path / "graph.db"), text_processor=text_processor
+    )
     await st.initialize()
     await st.migrate()
     try:

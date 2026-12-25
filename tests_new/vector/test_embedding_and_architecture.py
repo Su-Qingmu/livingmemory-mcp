@@ -1,4 +1,5 @@
 """Embedding helper and architecture import-boundary tests."""
+
 from __future__ import annotations
 
 import ast
@@ -32,7 +33,9 @@ async def test_hashing_embedder_is_deterministic_and_unit_normalized():
     assert vectors[0] != vectors[2]
     for vector in vectors:
         assert len(vector) == 32
-        assert math.isclose(math.sqrt(sum(v * v for v in vector)), 1.0, rel_tol=1e-9, abs_tol=1e-9)
+        assert math.isclose(
+            math.sqrt(sum(v * v for v in vector)), 1.0, rel_tol=1e-9, abs_tol=1e-9
+        )
 
     empty = (await embedder.embed_texts([""]))[0]
     assert len(empty) == 32

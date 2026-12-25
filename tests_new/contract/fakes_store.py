@@ -19,6 +19,7 @@ from livingmemory.ports.document_store import (
     PORTABLE_LEGACY_TABLES,
 )
 
+
 # ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
@@ -26,7 +27,7 @@ def _now() -> float:
     return time.time()
 
 
-def _require_open(store: "FakeDocumentStore") -> None:
+def _require_open(store: FakeDocumentStore) -> None:
     if not store._open:
         raise ClosedError("DocumentStore is not initialized")
 
@@ -41,48 +42,123 @@ def _require_open(store: "FakeDocumentStore") -> None:
 # against the real adapter).
 _PORTABLE_TABLE_COLUMNS: dict[str, tuple[str, ...]] = {
     "memory_atoms": (
-        "id", "parent_memory_id", "atom_type", "content", "entities",
-        "importance", "confidence", "created_at", "last_accessed_at",
-        "last_reinforced_at", "event_time", "ttl_days", "expires_at", "status",
-        "reinforcement_count", "decay_type", "session_id", "persona_id", "metadata",
+        "id",
+        "parent_memory_id",
+        "atom_type",
+        "content",
+        "entities",
+        "importance",
+        "confidence",
+        "created_at",
+        "last_accessed_at",
+        "last_reinforced_at",
+        "event_time",
+        "ttl_days",
+        "expires_at",
+        "status",
+        "reinforcement_count",
+        "decay_type",
+        "session_id",
+        "persona_id",
+        "metadata",
     ),
     "atom_store_fts_state": ("key", "value"),
     "graph_nodes": (
-        "id", "node_key", "node_type", "node_value", "canonical_value",
-        "metadata", "created_at", "updated_at",
+        "id",
+        "node_key",
+        "node_type",
+        "node_value",
+        "canonical_value",
+        "metadata",
+        "created_at",
+        "updated_at",
     ),
     "graph_edges": (
-        "id", "edge_key", "source_node_id", "target_node_id", "relation_type",
-        "source_memory_id", "weight", "confidence", "status", "metadata",
-        "created_at", "updated_at",
+        "id",
+        "edge_key",
+        "source_node_id",
+        "target_node_id",
+        "relation_type",
+        "source_memory_id",
+        "weight",
+        "confidence",
+        "status",
+        "metadata",
+        "created_at",
+        "updated_at",
     ),
     "graph_entries": (
-        "id", "entry_key", "source_memory_id", "session_id", "persona_id",
-        "entry_type", "relation_type", "content", "metadata", "edge_id",
-        "vector_doc_id", "created_at", "updated_at",
+        "id",
+        "entry_key",
+        "source_memory_id",
+        "session_id",
+        "persona_id",
+        "entry_type",
+        "relation_type",
+        "content",
+        "metadata",
+        "edge_id",
+        "vector_doc_id",
+        "created_at",
+        "updated_at",
     ),
     "graph_entry_nodes": ("entry_id", "node_id"),
     "memory_sources": ("memory_id", "source_json", "created_at", "updated_at"),
     "memory_profiles": (
-        "id", "scope", "persona_id", "profile_json", "pending_json", "version",
-        "created_at", "updated_at",
+        "id",
+        "scope",
+        "persona_id",
+        "profile_json",
+        "pending_json",
+        "version",
+        "created_at",
+        "updated_at",
     ),
     "memory_profile_history": (
-        "id", "profile_id", "version", "profile_json", "changed_fields",
-        "evidence_memory_ids", "source", "created_at",
+        "id",
+        "profile_id",
+        "version",
+        "profile_json",
+        "changed_fields",
+        "evidence_memory_ids",
+        "source",
+        "created_at",
     ),
     "sessions": (
-        "id", "session_id", "platform", "created_at", "last_active_at",
-        "message_count", "participants", "metadata",
+        "id",
+        "session_id",
+        "platform",
+        "created_at",
+        "last_active_at",
+        "message_count",
+        "participants",
+        "metadata",
     ),
     "messages": (
-        "id", "session_id", "role", "content", "sender_id", "sender_name",
-        "group_id", "platform", "timestamp", "metadata",
+        "id",
+        "session_id",
+        "role",
+        "content",
+        "sender_id",
+        "sender_name",
+        "group_id",
+        "platform",
+        "timestamp",
+        "metadata",
     ),
     "external_api_keys": (
-        "id", "name", "key_prefix", "key_hash", "scopes", "allowed_personas",
-        "allowed_scopes", "rate_limit_per_min", "write_limit_per_min",
-        "created_at", "last_used_at", "revoked_at",
+        "id",
+        "name",
+        "key_prefix",
+        "key_hash",
+        "scopes",
+        "allowed_personas",
+        "allowed_scopes",
+        "rate_limit_per_min",
+        "write_limit_per_min",
+        "created_at",
+        "last_used_at",
+        "revoked_at",
     ),
     "external_api_idempotency": ("idempotency_key", "memory_id", "created_at"),
 }
@@ -151,7 +227,15 @@ class FakeDocumentStore:
 
     async def migrate(self):
         from livingmemory.ports import SchemaMigrationReport
-        return SchemaMigrationReport(from_version=1, to_version=1, applied=(), checksum_ok=True, duration_ms=0.0, already_current=True)
+
+        return SchemaMigrationReport(
+            from_version=1,
+            to_version=1,
+            applied=(),
+            checksum_ok=True,
+            duration_ms=0.0,
+            already_current=True,
+        )
 
     def transaction(self):
         return _FakeTx(self)
@@ -161,6 +245,7 @@ class FakeDocumentStore:
             raise ClosedError("store closed")
         if self._tx_depth:
             from livingmemory.ports import TransactionBoundaryError
+
             raise TransactionBoundaryError("nested transaction")
         self._tx_depth += 1
         return _FakeTxHandle(self)
@@ -204,13 +289,19 @@ class FakeDocumentStore:
         self._rows[memory_id] = replace(row, **new_values)
         return True
 
-    async def touch_access(self, memory_ids, *, access_time=None, increment=1, tx=None) -> int:
+    async def touch_access(
+        self, memory_ids, *, access_time=None, increment=1, tx=None
+    ) -> int:
         _require_open(self)
         n = 0
         for mid in memory_ids:
             row = self._rows.get(mid)
             if row is not None:
-                self._rows[mid] = replace(row, access_count=row.access_count + increment, last_access_time=access_time or _now())
+                self._rows[mid] = replace(
+                    row,
+                    access_count=row.access_count + increment,
+                    last_access_time=access_time or _now(),
+                )
                 n += 1
         return n
 
@@ -279,8 +370,11 @@ class FakeDocumentStore:
         _require_open(self)
         return len(self._filter(query))
 
-    async def search_fts(self, match_expr: str, *, limit: int = 10, query=None, tx=None) -> list:
+    async def search_fts(
+        self, match_expr: str, *, limit: int = 10, query=None, tx=None
+    ) -> list:
         from livingmemory.ports import FtsHit
+
         _require_open(self)
         terms = [t for t in match_expr.replace(" OR ", " ").split() if t]
         rows = self._filter(query)
@@ -292,8 +386,11 @@ class FakeDocumentStore:
                 break
         return hits
 
-    async def rebuild_fts(self, *, batch_size: int = 2000, resume: bool = True, on_progress=None):
+    async def rebuild_fts(
+        self, *, batch_size: int = 2000, resume: bool = True, on_progress=None
+    ):
         from livingmemory.ports import FtsRebuildReport
+
         _require_open(self)
         total = len(self._rows)
         if on_progress:
@@ -302,8 +399,17 @@ class FakeDocumentStore:
 
     async def health(self):
         from livingmemory.ports import StorageHealth
+
         _require_open(self)
-        return StorageHealth(ok=True, db_path=":memory:", journal_mode="wal", schema_version=1, documents_total=len(self._rows), fts_rows=len(self._rows), busy_timeout_ms=10000)
+        return StorageHealth(
+            ok=True,
+            db_path=":memory:",
+            journal_mode="wal",
+            schema_version=1,
+            documents_total=len(self._rows),
+            fts_rows=len(self._rows),
+            busy_timeout_ms=10000,
+        )
 
     # -- vector generation metadata (amendment A1) --------------------------
     async def create_vector_generation(self, meta: IndexMetadata, *, tx=None) -> int:
@@ -314,7 +420,18 @@ class FakeDocumentStore:
         self._generations[g] = stored
         return g
 
-    async def update_vector_generation(self, generation: int, *, state=None, vector_updated_at=None, built_count=None, total_count=None, last_memory_id=None, error=None, tx=None) -> None:
+    async def update_vector_generation(
+        self,
+        generation: int,
+        *,
+        state=None,
+        vector_updated_at=None,
+        built_count=None,
+        total_count=None,
+        last_memory_id=None,
+        error=None,
+        tx=None,
+    ) -> None:
         _require_open(self)
         meta = self._generations[generation]
         updates = {}
@@ -333,7 +450,9 @@ class FakeDocumentStore:
         for g, meta in self._generations.items():
             if meta.state == "active":
                 self._generations[g] = replace(meta, state="retired")
-        self._generations[generation] = replace(self._generations[generation], state="active")
+        self._generations[generation] = replace(
+            self._generations[generation], state="active"
+        )
 
     async def get_vector_generation(self, generation=None, *, tx=None):
         _require_open(self)
@@ -346,7 +465,9 @@ class FakeDocumentStore:
 
     async def list_vector_generations(self, *, states=None) -> list:
         _require_open(self)
-        metas = sorted(self._generations.values(), key=lambda m: m.generation, reverse=True)
+        metas = sorted(
+            self._generations.values(), key=lambda m: m.generation, reverse=True
+        )
         if states is not None:
             metas = [m for m in metas if m.state in states]
         return metas
@@ -391,15 +512,13 @@ class FakeDocumentStore:
         """
         _require_open(self)
         if table not in PORTABLE_LEGACY_TABLES:
-            raise InvalidRequestError(
-                "table %r is not a portable legacy table" % (table,)
-            )
+            raise InvalidRequestError(f"table {table!r} is not a portable legacy table")
         known = _PORTABLE_TABLE_COLUMNS[table]
         cols = tuple(columns)
         unknown = [c for c in cols if c not in known]
         if unknown:
             raise InvalidRequestError(
-                "unknown columns for table %r: %s" % (table, sorted(unknown))
+                f"unknown columns for table {table!r}: {sorted(unknown)}"
             )
         width = len(cols)
         prepared = []
@@ -407,8 +526,8 @@ class FakeDocumentStore:
             values = tuple(row)
             if len(values) != width:
                 raise InvalidRequestError(
-                    "row width %d does not match the column count %d"
-                    % (len(values), width)
+                    f"row width {len(values):d} does not match the column count "
+                    f"{width:d}"
                 )
             prepared.append(dict(zip(cols, values)))
         existing = list(self._legacy_rows.get(table, ()))
@@ -421,14 +540,16 @@ class FakeDocumentStore:
             if fingerprints & seen:
                 # ConflictError aborts the batch: nothing is written.
                 raise ConflictError(
-                    "unique key conflict while importing into table %r" % (table,)
+                    f"unique key conflict while importing into table {table!r}"
                 )
             seen |= fingerprints
             staged.append(item)
         self._legacy_rows[table] = staged
         return len(prepared)
 
-    async def rebuild_fts_table(self, fts_table, *, batch_size: int = 2000, tx=None) -> int:
+    async def rebuild_fts_table(
+        self, fts_table, *, batch_size: int = 2000, tx=None
+    ) -> int:
         """Rebuild one ported FTS index from its base table.
 
         Contract (ports-contract §11, clarified by A3 #1): every base-table row
@@ -442,9 +563,13 @@ class FakeDocumentStore:
         _require_open(self)
         if fts_table not in PORTABLE_FTS_TABLES:
             raise InvalidRequestError(
-                "FTS table %r is not a portable FTS table" % (fts_table,)
+                f"FTS table {fts_table!r} is not a portable FTS table"
             )
-        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size <= 0:
+        if (
+            isinstance(batch_size, bool)
+            or not isinstance(batch_size, int)
+            or batch_size <= 0
+        ):
             raise InvalidRequestError("batch_size must be a positive integer")
         base_table, id_column, content_column = _PORTABLE_FTS_BASE[fts_table]
         index = []
@@ -544,7 +669,9 @@ class FakeDocumentStore:
             del self._graph_entries[entry_id]
         return len(doomed)
 
-    async def search_graph_entries(self, fts_query, *, limit=10, space_ids=None, persona_id=None, tx=None) -> list:
+    async def search_graph_entries(
+        self, fts_query, *, limit=10, space_ids=None, persona_id=None, tx=None
+    ) -> list:
         _require_open(self)
         terms = [t for t in str(fts_query).replace(" OR ", " ").split() if t]
         hits = []
@@ -554,15 +681,17 @@ class FakeDocumentStore:
             if persona_id is not None and row["persona_id"] != persona_id:
                 continue
             if any(term.lower() in str(row["content"]).lower() for term in terms):
-                hits.append({
-                    "entry_id": entry_id,
-                    "source_memory_id": row["source_memory_id"],
-                    "content": row["content"],
-                    "metadata": dict(row["metadata"]),
-                    "entry_type": row["entry_type"],
-                    "relation_type": row["relation_type"],
-                    "score": 1.0,
-                })
+                hits.append(
+                    {
+                        "entry_id": entry_id,
+                        "source_memory_id": row["source_memory_id"],
+                        "content": row["content"],
+                        "metadata": dict(row["metadata"]),
+                        "entry_type": row["entry_type"],
+                        "relation_type": row["relation_type"],
+                        "score": 1.0,
+                    }
+                )
             if len(hits) >= limit:
                 break
         return hits
@@ -578,7 +707,9 @@ class FakeDocumentStore:
                 break
         return ids
 
-    async def list_graph_entries_for_nodes(self, node_ids, *, limit=20, space_ids=None, persona_id=None, tx=None) -> list:
+    async def list_graph_entries_for_nodes(
+        self, node_ids, *, limit=20, space_ids=None, persona_id=None, tx=None
+    ) -> list:
         _require_open(self)
         wanted_ids = {int(node_id) for node_id in node_ids}
         wanted_keys = {
@@ -594,22 +725,26 @@ class FakeDocumentStore:
                 continue
             if persona_id is not None and row["persona_id"] != persona_id:
                 continue
-            hits.append({
-                "entry_id": entry_id,
-                "source_memory_id": row["source_memory_id"],
-                "content": row["content"],
-                "metadata": dict(row["metadata"]),
-                "entry_type": row["entry_type"],
-                "relation_type": row["relation_type"],
-                "score": 1.0,
-                "hit_count": 1,
-                "hub_penalty": 1.0,
-            })
+            hits.append(
+                {
+                    "entry_id": entry_id,
+                    "source_memory_id": row["source_memory_id"],
+                    "content": row["content"],
+                    "metadata": dict(row["metadata"]),
+                    "entry_type": row["entry_type"],
+                    "relation_type": row["relation_type"],
+                    "score": 1.0,
+                    "hit_count": 1,
+                    "hub_penalty": 1.0,
+                }
+            )
             if len(hits) >= limit:
                 break
         return hits
 
-    async def list_graph_neighbor_node_ids(self, node_ids, *, limit=20, tx=None) -> list:
+    async def list_graph_neighbor_node_ids(
+        self, node_ids, *, limit=20, tx=None
+    ) -> list:
         _require_open(self)
         return [int(node_id) for node_id in node_ids][:limit]
 
@@ -643,6 +778,7 @@ class _FakeTxHandle:
     def _invalidate(self) -> None:
         self._active = False
         self._store._tx_depth -= 1
+
 
 class _FakeTx:
     def __init__(self, store) -> None:

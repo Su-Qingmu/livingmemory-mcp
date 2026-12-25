@@ -1,4 +1,5 @@
 """SearchPort / RecallPort behaviour (W2a)."""
+
 from __future__ import annotations
 
 import pytest
@@ -36,7 +37,9 @@ async def test_search_rejects_an_unknown_route(service):
 async def test_graph_route_is_wired_and_returns_no_hit_without_content(service):
     """W2b2 replaced the W2a "not wired" state (ADR-027)."""
     ctx = make_ctx()
-    result = await service.search.search(ctx, SearchSpec(query="记忆", routes=("graph",)))
+    result = await service.search.search(
+        ctx, SearchSpec(query="记忆", routes=("graph",))
+    )
     assert result.hits == ()
     assert result.route_stats["graph"] == 0
 
@@ -108,9 +111,7 @@ async def test_list_is_newest_first_and_paginates(service):
 @pytest.mark.asyncio
 async def test_stats_counts_documents(service):
     ctx = make_ctx()
-    await service.writer.write(
-        ctx, MemoryWrite(text="统计用记忆", space_id="space-a")
-    )
+    await service.writer.write(ctx, MemoryWrite(text="统计用记忆", space_id="space-a"))
     await service.writer.write(
         ctx, MemoryWrite(text="统计用记忆二", space_id="space-a")
     )

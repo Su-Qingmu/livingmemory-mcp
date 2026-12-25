@@ -1,4 +1,5 @@
 """Lifecycle, migrate() and health() tests for the storage DocumentStore."""
+
 from __future__ import annotations
 
 import pytest
@@ -37,7 +38,9 @@ async def test_migrate_fresh_then_idempotent(tmp_path, text_processor):
 
 
 async def test_close_is_idempotent_and_reopenable(tmp_path, text_processor):
-    s = create_document_store(str(tmp_path / "reopen.db"), text_processor=text_processor)
+    s = create_document_store(
+        str(tmp_path / "reopen.db"), text_processor=text_processor
+    )
     await s.initialize()
     await s.migrate()
     await s.close()
@@ -64,7 +67,9 @@ async def test_methods_before_initialize_raise_closed(tmp_path, text_processor):
 
 
 async def test_methods_after_close_raise_closed(tmp_path, text_processor):
-    s = create_document_store(str(tmp_path / "closed.db"), text_processor=text_processor)
+    s = create_document_store(
+        str(tmp_path / "closed.db"), text_processor=text_processor
+    )
     await s.initialize()
     await s.migrate()
     await s.close()

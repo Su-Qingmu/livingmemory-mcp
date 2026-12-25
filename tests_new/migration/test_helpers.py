@@ -1,4 +1,5 @@
 """Shared run helpers for migration tests."""
+
 from __future__ import annotations
 
 import sys
@@ -12,6 +13,13 @@ from livingmemory.migrations.cli import main  # noqa: E402
 
 
 def run_import_of(legacy_db, target, store_factory, *extra, report=None):
-    args = ["--source", str(legacy_db), "--target", str(target), "--report", str(report or (str(target) + ".report.json"))]
+    args = [
+        "--source",
+        str(legacy_db),
+        "--target",
+        str(target),
+        "--report",
+        str(report or (str(target) + ".report.json")),
+    ]
     args.extend(extra)
     return main(args, store_factory=store_factory, stdout=None)

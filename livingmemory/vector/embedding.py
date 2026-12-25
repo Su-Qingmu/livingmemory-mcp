@@ -21,6 +21,7 @@ Error mapping follows the frozen port taxonomy:
 
 Error messages never echo request payloads or credentials.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -30,7 +31,8 @@ import math
 import re
 import urllib.error
 import urllib.request
-from typing import Any, Protocol, Sequence
+from collections.abc import Sequence
+from typing import Any, Protocol
 
 from livingmemory.ports.errors import (
     AuthenticationError,
@@ -164,23 +166,20 @@ class OpenAICompatEmbedder:
         if not texts:
             return []
         cleaned = [
-            (self._query_prefix + str(text))[:MAX_EMBED_TEXT_CHARS]
-            for text in texts
+            (self._query_prefix + str(text))[:MAX_EMBED_TEXT_CHARS] for text in texts
         ]
         try:
             payload = await asyncio.to_thread(self._post, cleaned)
         except urllib.error.HTTPError as exc:
             if exc.code in (401, 403):
                 raise AuthenticationError(
-                    "embedding provider rejected credentials (HTTP %d)" % exc.code
+                    f"embedding provider rejected credentials (HTTP {exc.code:d})"
                 ) from exc
             if exc.code == 429:
                 raise RateLimitedError(
                     "embedding provider rate limited", retry_after=1.0
                 ) from exc
-            raise TransientError(
-                "embedding provider HTTP error %d" % exc.code
-            ) from exc
+            raise TransientError(f"embedding provider HTTP error {exc.code:d}") from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise TransientError(
                 "embedding provider unreachable (" + exc.__class__.__name__ + ")"
@@ -208,7 +207,9 @@ class OpenAICompatEmbedder:
                 got = str(len(raw)) if isinstance(raw, list) else "non-list"
                 raise DataIntegrityError(
                     "embedding dimension mismatch: expected "
-                    + str(self._dim) + ", got " + got
+                    + str(self._dim)
+                    + ", got "
+                    + got
                 )
             vector: list[float] = []
             for value in raw:

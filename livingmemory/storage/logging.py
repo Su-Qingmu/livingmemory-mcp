@@ -5,11 +5,12 @@ module of the copy-on-extract port imports its logger from here instead.
 The shim exposes a standard-library logger with the same
 debug/info/warning/error interface that the upstream code uses.
 """
+
 from __future__ import annotations
 
 import logging
 
-_LOGGER_NAME = 'livingmemory.storage'
+_LOGGER_NAME = "livingmemory.storage"
 
 
 def get_logger(name: str | None = None) -> logging.Logger:

@@ -6,6 +6,7 @@ computation are copied unchanged.  Upstream keeps the model under
 layer; the standalone package mirrors that with a shared `livingmemory.models`
 package so neither layer has to depend on the other.
 """
+
 from __future__ import annotations
 
 import math

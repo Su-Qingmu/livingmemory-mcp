@@ -11,6 +11,7 @@ Contract
 * Error messages MUST NOT contain credentials, tokens, raw memory text or
   personal data.
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -89,7 +90,13 @@ class RateLimitedError(PortError):
     code = "rate_limited"
     http_status = 429
 
-    def __init__(self, message: str = "rate limit exceeded", *, retry_after: float = 1.0, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        message: str = "rate limit exceeded",
+        *,
+        retry_after: float = 1.0,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(message, **kwargs)
         self.retry_after = float(retry_after)
 
@@ -112,7 +119,9 @@ class TransientError(PortError):
     http_status = 503
     retryable = True
 
-    def __init__(self, message: str = "", *, retry_after: float | None = None, **kwargs: Any) -> None:
+    def __init__(
+        self, message: str = "", *, retry_after: float | None = None, **kwargs: Any
+    ) -> None:
         super().__init__(message, **kwargs)
         self.retry_after = retry_after
 

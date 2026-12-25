@@ -31,11 +31,18 @@ idempotent per (task_id, worker_id): a duplicate completion is a no-op.
 Idempotency key: f"{session_id}:{window_end_message_id}".  enqueue() with an
 existing key returns the existing task (created=False) and never duplicates.
 """
+
 from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
-from .types import EnqueueResult, QueueStats, ReflectionResult, ReflectionTask, ReflectionTaskDraft
+from .types import (
+    EnqueueResult,
+    QueueStats,
+    ReflectionResult,
+    ReflectionTask,
+    ReflectionTaskDraft,
+)
 
 
 @runtime_checkable
@@ -54,11 +61,15 @@ class ReflectionQueue(Protocol):
         """Atomically lease up to `limit` due pending tasks (not_before <= now)."""
         ...
 
-    async def heartbeat(self, task_id: str, worker_id: str, *, lease_seconds: int = 60) -> bool:
+    async def heartbeat(
+        self, task_id: str, worker_id: str, *, lease_seconds: int = 60
+    ) -> bool:
         """Extend the lease; False when the lease was already lost."""
         ...
 
-    async def complete(self, task_id: str, worker_id: str, result: ReflectionResult) -> None:
+    async def complete(
+        self, task_id: str, worker_id: str, result: ReflectionResult
+    ) -> None:
         """Mark done and persist the result summary (idempotent)."""
         ...
 
@@ -80,8 +91,6 @@ class ReflectionQueue(Protocol):
         """Crash recovery: tasks whose lease expired go back to pending."""
         ...
 
-    async def get(self, task_id: str) -> ReflectionTask | None:
-        ...
+    async def get(self, task_id: str) -> ReflectionTask | None: ...
 
-    async def stats(self) -> QueueStats:
-        ...
+    async def stats(self) -> QueueStats: ...

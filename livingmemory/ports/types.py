@@ -14,6 +14,7 @@ Conventions
   (`doc_id`, `superseded_by`, `superseded_at`, `access_count`, ...) so the
   copy-on-extract kernel keeps working unchanged.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -161,9 +162,17 @@ class MemoryHit:
 
     def to_public_dict(self) -> dict[str, Any]:
         """Upstream-compatible wire shape (contract/memory-recall/__init__.pyi)."""
-        meta: dict[str, Any] = {"create_time": self.created_at, "importance": self.importance}
+        meta: dict[str, Any] = {
+            "create_time": self.created_at,
+            "importance": self.importance,
+        }
         meta.update(self.metadata)
-        return {"id": self.memory_id, "text": self.text, "metadata": meta, "score": self.score}
+        return {
+            "id": self.memory_id,
+            "text": self.text,
+            "metadata": meta,
+            "score": self.score,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -222,7 +231,9 @@ class SearchResult:
     """Result of SearchPort.search() / RecallPort.recall() / RecallPort.recent()."""
 
     hits: tuple[MemoryHit, ...]
-    route_stats: dict[str, int] = field(default_factory=dict)  # {"bm25": n, "vector": n, "graph": n, "hybrid": n}
+    route_stats: dict[str, int] = field(
+        default_factory=dict
+    )  # {"bm25": n, "vector": n, "graph": n, "hybrid": n}
     degraded: bool = False
     vector_status: str = "disabled"  # enabled | disabled | error
     next_cursor: str | None = None

@@ -1,4 +1,5 @@
 """Error-mapping tests: Transient, DataIntegrity, Conflict, lifecycle."""
+
 from __future__ import annotations
 
 import sqlite3
@@ -8,7 +9,6 @@ import pytest
 from livingmemory.ports.errors import (
     ConflictError,
     DataIntegrityError,
-    InvalidRequestError,
     TransientError,
 )
 from livingmemory.storage import create_document_store
@@ -67,18 +67,19 @@ async def test_checksum_tamper_maps_to_data_integrity(tmp_path, text_processor):
 
 async def test_unique_violation_outside_upsert_maps_to_conflict(store):
     # the vector generation fingerprint uniqueness flows through translation
-    from livingmemory.ports.types import IndexMetadata
     import time
 
-    base = dict(
-        embedding_model="m",
-        dimension=4,
-        version="v",
-        fingerprint="dup",
-        generation=0,
-        created_at=time.time(),
-        count=0,
-    )
+    from livingmemory.ports.types import IndexMetadata
+
+    base = {
+        "embedding_model": "m",
+        "dimension": 4,
+        "version": "v",
+        "fingerprint": "dup",
+        "generation": 0,
+        "created_at": time.time(),
+        "count": 0,
+    }
     await store.create_vector_generation(IndexMetadata(**base))
     with pytest.raises(ConflictError):
         await store.create_vector_generation(IndexMetadata(**base))
@@ -86,7 +87,7 @@ async def test_unique_violation_outside_upsert_maps_to_conflict(store):
 
 async def test_error_messages_do_not_leak_memory_text(store, doc_factory):
     first = doc_factory(2)
-    first_id = await store.upsert(first)
+    await store.upsert(first)
     second = doc_factory(3)
     second_id = await store.upsert(second)
     try:

@@ -5,6 +5,7 @@ whitelist validation, column/width validation, unique-key conflicts,
 transaction rollback, tx-handle joining, FTS rebuild idempotency and the
 placeholder binding rule.
 """
+
 from __future__ import annotations
 
 import pytest
@@ -21,15 +22,36 @@ from livingmemory.storage.legacy_import import portable_table_rows
 pytestmark = pytest.mark.asyncio
 
 NODE_COLUMNS = (
-    "id", "node_key", "node_type", "node_value", "canonical_value",
-    "metadata", "created_at", "updated_at",
+    "id",
+    "node_key",
+    "node_type",
+    "node_value",
+    "canonical_value",
+    "metadata",
+    "created_at",
+    "updated_at",
 )
 
 ATOM_COLUMNS = (
-    "id", "parent_memory_id", "atom_type", "content", "entities",
-    "importance", "confidence", "created_at", "last_accessed_at",
-    "last_reinforced_at", "event_time", "ttl_days", "expires_at", "status",
-    "reinforcement_count", "decay_type", "session_id", "persona_id", "metadata",
+    "id",
+    "parent_memory_id",
+    "atom_type",
+    "content",
+    "entities",
+    "importance",
+    "confidence",
+    "created_at",
+    "last_accessed_at",
+    "last_reinforced_at",
+    "event_time",
+    "ttl_days",
+    "expires_at",
+    "status",
+    "reinforcement_count",
+    "decay_type",
+    "session_id",
+    "persona_id",
+    "metadata",
 )
 
 
@@ -39,8 +61,25 @@ def _node(node_id: int, key: str, value: str = "Alice") -> tuple:
 
 def _atom(atom_id: int, parent: int, content: str = "Alice likes tea") -> tuple:
     return (
-        atom_id, parent, "fact", content, "[]", 0.5, 0.7, 100.0, 200.0,
-        None, None, 30.0, 300.0, "active", 0, "exponential", None, None, "{}",
+        atom_id,
+        parent,
+        "fact",
+        content,
+        "[]",
+        0.5,
+        0.7,
+        100.0,
+        200.0,
+        None,
+        None,
+        30.0,
+        300.0,
+        "active",
+        0,
+        "exponential",
+        None,
+        None,
+        "{}",
     )
 
 
@@ -71,9 +110,13 @@ async def test_import_rejects_unknown_column(store):
 
 async def test_import_rejects_row_width_mismatch(store):
     with pytest.raises(InvalidRequestError):
-        await store.import_legacy_rows("graph_nodes", NODE_COLUMNS, [(_node(1, "k1")[:-1])])
+        await store.import_legacy_rows(
+            "graph_nodes", NODE_COLUMNS, [(_node(1, "k1")[:-1])]
+        )
     with pytest.raises(InvalidRequestError):
-        await store.import_legacy_rows("graph_nodes", NODE_COLUMNS, [_node(1, "k1"), ()])
+        await store.import_legacy_rows(
+            "graph_nodes", NODE_COLUMNS, [_node(1, "k1"), ()]
+        )
     rows = await portable_table_rows(store, "graph_nodes", ("id",))
     assert rows == []
 
@@ -84,9 +127,10 @@ async def test_import_rejects_empty_columns(store):
 
 
 async def test_unique_conflict_raises_conflict_and_rolls_back(store):
-    assert await store.import_legacy_rows(
-        "graph_nodes", NODE_COLUMNS, [_node(1, "k1")]
-    ) == 1
+    assert (
+        await store.import_legacy_rows("graph_nodes", NODE_COLUMNS, [_node(1, "k1")])
+        == 1
+    )
     with pytest.raises(ConflictError):
         await store.import_legacy_rows(
             "graph_nodes", NODE_COLUMNS, [_node(2, "k2"), _node(3, "k1")]
@@ -98,18 +142,24 @@ async def test_unique_conflict_raises_conflict_and_rolls_back(store):
 
 async def test_values_are_bound_as_placeholders(store):
     nasty = "Robert'); DROP TABLE graph_nodes; --"
-    assert await store.import_legacy_rows(
-        "graph_nodes", NODE_COLUMNS, [_node(1, "k1", nasty)]
-    ) == 1
+    assert (
+        await store.import_legacy_rows(
+            "graph_nodes", NODE_COLUMNS, [_node(1, "k1", nasty)]
+        )
+        == 1
+    )
     rows = await portable_table_rows(store, "graph_nodes", ("node_value",))
     assert rows == [(nasty,)]
 
 
 async def test_tx_handle_joins_the_caller_transaction(store):
     async with store.transaction() as tx:
-        assert await store.import_legacy_rows(
-            "graph_nodes", NODE_COLUMNS, [_node(1, "k1")], tx=tx
-        ) == 1
+        assert (
+            await store.import_legacy_rows(
+                "graph_nodes", NODE_COLUMNS, [_node(1, "k1")], tx=tx
+            )
+            == 1
+        )
         inside = await portable_table_rows(store, "graph_nodes", ("id",), tx=tx)
         assert inside == [(1,)]
     after = await portable_table_rows(store, "graph_nodes", ("id",))
@@ -139,7 +189,9 @@ async def test_import_rolls_back_when_a_later_row_fails(store):
 
 
 async def test_closed_store_raises_closed(tmp_path, text_processor):
-    store = create_document_store(str(tmp_path / "closed.db"), text_processor=text_processor)
+    store = create_document_store(
+        str(tmp_path / "closed.db"), text_processor=text_processor
+    )
     with pytest.raises(ClosedError):
         await store.import_legacy_rows("graph_nodes", NODE_COLUMNS, [_node(1, "k1")])
     await store.initialize()
@@ -193,9 +245,10 @@ async def test_import_path_does_not_enforce_foreign_keys(store):
     the migration transaction), so a legacy row pointing at a deleted
     document can be migrated and reported as a dangling relation.
     """
-    assert await store.import_legacy_rows(
-        "memory_atoms", ATOM_COLUMNS, [_atom(1, 999)]
-    ) == 1
+    assert (
+        await store.import_legacy_rows("memory_atoms", ATOM_COLUMNS, [_atom(1, 999)])
+        == 1
+    )
     rows = await portable_table_rows(store, "memory_atoms", ("id", "parent_memory_id"))
     assert rows == [(1, 999)]
     # the writer connection does not enforce foreign keys
@@ -215,11 +268,37 @@ async def test_rebuild_fts_table_covers_graph_entries(store):
     await store.import_legacy_rows(
         "graph_entries",
         (
-            "id", "entry_key", "source_memory_id", "session_id", "persona_id",
-            "entry_type", "relation_type", "content", "metadata", "edge_id",
-            "vector_doc_id", "created_at", "updated_at",
+            "id",
+            "entry_key",
+            "source_memory_id",
+            "session_id",
+            "persona_id",
+            "entry_type",
+            "relation_type",
+            "content",
+            "metadata",
+            "edge_id",
+            "vector_doc_id",
+            "created_at",
+            "updated_at",
         ),
-        [(1, "en1", 1, None, None, "fact", None, "用户喜欢喝茶", "{}", None, None, "2026-01-01", "2026-01-01")],
+        [
+            (
+                1,
+                "en1",
+                1,
+                None,
+                None,
+                "fact",
+                None,
+                "用户喜欢喝茶",
+                "{}",
+                None,
+                None,
+                "2026-01-01",
+                "2026-01-01",
+            )
+        ],
     )
     indexed = await store.rebuild_fts_table("livingmemory_graph_entries_fts")
     assert indexed == 1

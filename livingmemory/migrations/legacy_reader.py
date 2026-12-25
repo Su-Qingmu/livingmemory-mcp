@@ -12,13 +12,15 @@ Enforcement layers (belt and braces):
 3. Reader methods only issue parameterised SELECT statements and
    introspection PRAGMAs.
 """
+
 from __future__ import annotations
 
 import hashlib
 import sqlite3
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator, Sequence
+from typing import Any
 from urllib.parse import quote
 
 #: Plugin-owned tables that may exist in a legacy database but are NOT part of
@@ -59,7 +61,11 @@ def file_sha256(path: str | Path) -> str:
 #: Shadow tables SQLite creates for every FTS5 index; they are internal
 #: to the index and never reported as standalone legacy tables.
 FTS_SHADOW_TABLE_SUFFIXES: tuple[str, ...] = (
-    "_config", "_content", "_data", "_docsize", "_idx",
+    "_config",
+    "_content",
+    "_data",
+    "_docsize",
+    "_idx",
 )
 
 
@@ -130,7 +136,7 @@ class LegacyDatabaseReader:
         except sqlite3.Error:  # pragma: no cover - defensive
             pass
 
-    def __enter__(self) -> "LegacyDatabaseReader":
+    def __enter__(self) -> LegacyDatabaseReader:
         return self
 
     def __exit__(self, *exc: object) -> None:
@@ -145,26 +151,33 @@ class LegacyDatabaseReader:
 
     def table_columns(self, table: str) -> tuple[str, ...]:
         """Visible columns of table; empty tuple when it does not exist."""
-        cur = self._conn.execute('PRAGMA table_xinfo("%s")' % table)
+        cur = self._conn.execute(f'PRAGMA table_xinfo("{table}")')
         return tuple(r[1] for r in cur.fetchall() if int(r[6]) == 0)
 
     def row_count(self, table: str) -> int | None:
         if table not in self.list_tables():
             return None
-        cur = self._conn.execute('SELECT COUNT(*) FROM "%s"' % table)
+        cur = self._conn.execute(f'SELECT COUNT(*) FROM "{table}"')
         value = cur.fetchone()
         return int(value[0]) if value else 0
 
     def table_info(self, table: str) -> TableInfo:
         if table not in self.list_tables():
             return TableInfo(name=table, exists=False)
-        return TableInfo(name=table, exists=True, columns=self.table_columns(table), row_count=self.row_count(table))
+        return TableInfo(
+            name=table,
+            exists=True,
+            columns=self.table_columns(table),
+            row_count=self.row_count(table),
+        )
 
     def reported_tables_info(self) -> tuple[TableInfo, ...]:
         """Structure + count snapshot for every known non-migrated table."""
         present = set(self.list_tables())
         names = [t for t in REPORTED_NOT_MIGRATED_TABLES if t in present]
-        names.extend(sorted(present - set(REPORTED_NOT_MIGRATED_TABLES) - {"documents"}))
+        names.extend(
+            sorted(present - set(REPORTED_NOT_MIGRATED_TABLES) - {"documents"})
+        )
         return tuple(
             self.table_info(t)
             for t in names
@@ -181,11 +194,9 @@ class LegacyDatabaseReader:
 
     def table_primary_key(self, table: str) -> tuple[str, ...]:
         """Primary key columns of a source table (empty when unknown)."""
-        cur = self._conn.execute('PRAGMA table_info("%s")' % table)
+        cur = self._conn.execute(f'PRAGMA table_info("{table}")')
         entries = [
-            (int(row[5]), str(row[1]))
-            for row in cur.fetchall()
-            if int(row[5]) > 0
+            (int(row[5]), str(row[1])) for row in cur.fetchall() if int(row[5]) > 0
         ]
         entries.sort()
         return tuple(name for _, name in entries)
@@ -197,12 +208,12 @@ class LegacyDatabaseReader:
         cannot be reproduced as plain column names.
         """
         out: list[tuple[str, ...]] = []
-        cur = self._conn.execute('PRAGMA index_list("%s")' % table)
+        cur = self._conn.execute(f'PRAGMA index_list("{table}")')
         indexes = cur.fetchall()
         for row in indexes:
             if not int(row[2]):
                 continue
-            info = self._conn.execute('PRAGMA index_info("%s")' % row[1])
+            info = self._conn.execute(f'PRAGMA index_info("{row[1]}")')
             columns: list[str] = []
             usable = True
             for item in info.fetchall():
@@ -230,28 +241,27 @@ class LegacyDatabaseReader:
         """
         available = self.table_columns(table)
         if not available:
-            raise LegacySchemaError("legacy database has no table %r" % table)
+            raise LegacySchemaError(f"legacy database has no table {table!r}")
         selected = [str(name) for name in columns]
         unknown = [name for name in selected if name not in available]
         if unknown:
             raise LegacySchemaError(
-                "table %s lacks columns: %s" % (table, ", ".join(unknown))
+                "table {} lacks columns: {}".format(table, ", ".join(unknown))
             )
         if not selected:
             return
         limit = max(1, int(batch_size))
-        select = ", ".join('"%s"' % name for name in selected)
+        select = ", ".join(f'"{name}"' for name in selected)
         order = self.table_primary_key(table)
         if len(order) == 1 and order[0] in selected:
-            sql = 'SELECT %s FROM "%s" WHERE "%s" > ? ORDER BY "%s" ASC LIMIT ?' % (
-                select, table, order[0], order[0]
-            )
+            sql = f'SELECT {select} FROM "{table}" WHERE "{order[0]}" > ? ORDER BY "{order[0]}" ASC LIMIT ?'
             last: Any = None
             while True:
                 if last is None:
-                    page = self._conn.execute('SELECT %s FROM "%s" ORDER BY "%s" ASC LIMIT ?' % (
-                        select, table, order[0]
-                    ), (limit,)).fetchall()
+                    page = self._conn.execute(
+                        f'SELECT {select} FROM "{table}" ORDER BY "{order[0]}" ASC LIMIT ?',
+                        (limit,),
+                    ).fetchall()
                 else:
                     page = self._conn.execute(sql, (last, limit)).fetchall()
                 if not page:
@@ -263,10 +273,8 @@ class LegacyDatabaseReader:
                     break
             return
         # No usable single-column key: fall back to ordered offset paging.
-        order_sql = ", ".join('"%s"' % name for name in order) or select
-        sql = 'SELECT %s FROM "%s" ORDER BY %s LIMIT ? OFFSET ?' % (
-            select, table, order_sql
-        )
+        order_sql = ", ".join(f'"{name}"' for name in order) or select
+        sql = f'SELECT {select} FROM "{table}" ORDER BY {order_sql} LIMIT ? OFFSET ?'
         offset = 0
         while True:
             page = self._conn.execute(sql, (limit, offset)).fetchall()
@@ -284,7 +292,9 @@ class LegacyDatabaseReader:
         if cols is None:
             raise LegacySchemaError("legacy database has no documents table")
         if "text" not in cols:
-            raise LegacySchemaError("legacy documents table lacks the required 'text' column")
+            raise LegacySchemaError(
+                "legacy documents table lacks the required 'text' column"
+            )
         cur = self._conn.execute("SELECT COUNT(*) FROM documents")
         value = cur.fetchone()
         return int(value[0]) if value else 0
@@ -303,12 +313,17 @@ class LegacyDatabaseReader:
         for required in ("id", "text"):
             if required not in available:
                 raise LegacySchemaError(
-                    "legacy documents table lacks required column %r" % required
+                    f"legacy documents table lacks required column {required!r}"
                 )
 
-        selected = [c for c in ("id", "doc_id", "text", "metadata", "created_at", "updated_at") if c in available]
+        selected = [
+            c
+            for c in ("id", "doc_id", "text", "metadata", "created_at", "updated_at")
+            if c in available
+        ]
         sql = (
-            "SELECT " + ", ".join('"%s"' % c for c in selected)
+            "SELECT "
+            + ", ".join(f'"{c}"' for c in selected)
             + ' FROM documents WHERE "id" > ? ORDER BY "id" LIMIT ?'
         )
         last_id = -1
@@ -343,4 +358,6 @@ class LegacyDatabaseReader:
             self._conn.execute("CREATE TABLE IF NOT EXISTS __w1_probe (x)")
         except sqlite3.OperationalError:
             return
-        raise AssertionError("legacy reader connection accepted CREATE TABLE - read-only violated")
+        raise AssertionError(
+            "legacy reader connection accepted CREATE TABLE - read-only violated"
+        )

@@ -9,12 +9,14 @@ the upstream helper took a list of messages, so the payload is stored as a
 one-element JSON array - the column keeps the array shape the migrated rows
 already have.
 """
+
 from __future__ import annotations
 
 import contextlib
 import json
 import time
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 
 @contextlib.asynccontextmanager

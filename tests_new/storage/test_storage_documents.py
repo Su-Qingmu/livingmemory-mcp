@@ -1,4 +1,5 @@
 """Document CRUD, bitemporal fields, update_fields, touch_access, deletes."""
+
 from __future__ import annotations
 
 import time
@@ -53,7 +54,12 @@ async def test_update_preserves_temporal_and_supersede_chain(store, doc_factory)
     now = time.time()
     await store.update_fields(
         memory_id,
-        {"superseded_by": other_id, "superseded_at": now, "status": "superseded", "tx_to": now},
+        {
+            "superseded_by": other_id,
+            "superseded_at": now,
+            "status": "superseded",
+            "tx_to": now,
+        },
     )
 
     # a plain upsert must not wipe the supersede chain or temporal fields;
@@ -75,7 +81,9 @@ async def test_upsert_preserves_valid_to_unless_given(store, doc_factory):
     await store.upsert(replace(doc, memory_id=memory_id, text="keep window"))
     got = await store.get(memory_id)
     assert got.valid_to == 500.0
-    await store.upsert(replace(doc, memory_id=memory_id, text="new window", valid_to=900.0))
+    await store.upsert(
+        replace(doc, memory_id=memory_id, text="new window", valid_to=900.0)
+    )
     got = await store.get(memory_id)
     assert got.valid_to == 900.0
 
@@ -122,7 +130,9 @@ async def test_list_filters(store, doc_factory):
     both = await store.list(DocumentQuery(space_ids=("space-a", "space-b")))
     assert len(both) == 3
     with_archived = await store.list(
-        DocumentQuery(space_ids=("space-a",), statuses=("active",), include_superseded=False)
+        DocumentQuery(
+            space_ids=("space-a",), statuses=("active",), include_superseded=False
+        )
     )
     assert len(with_archived) == 2  # archived excluded by default statuses
     arch = await store.list(
@@ -203,7 +213,10 @@ async def test_iterate_batches_by_id_asc(store, doc_factory):
         ids.append(await store.upsert(doc_factory(70 + i)))
     collected = [doc.memory_id async for doc in store.iterate(batch_size=2)]
     assert collected == sorted(ids)
-    tail = [doc.memory_id async for doc in store.iterate(DocumentQuery(after_id=ids[2]), batch_size=2)]
+    tail = [
+        doc.memory_id
+        async for doc in store.iterate(DocumentQuery(after_id=ids[2]), batch_size=2)
+    ]
     assert tail == sorted(ids[3:])
     with pytest.raises(InvalidRequestError):
         store.iterate(batch_size=0)

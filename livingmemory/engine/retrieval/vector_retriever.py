@@ -13,6 +13,7 @@ over-fetches candidates to compensate.  The vector route is disabled by
 default (no embedding provider), so this path is not part of the BM25-only
 acceptance route.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -20,7 +21,6 @@ from typing import Any
 
 from livingmemory.logging import logger
 from livingmemory.ports.errors import CapabilityUnavailableError
-from livingmemory.ports.types import DocumentQuery
 
 
 @dataclass

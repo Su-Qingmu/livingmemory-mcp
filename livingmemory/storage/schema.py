@@ -8,6 +8,7 @@ AstrBot plugin storage schema (schema.py / atom_store.py /
 conversation_store.py / external_api_store.py).  All statements are idempotent
 (IF NOT EXISTS).
 """
+
 from __future__ import annotations
 
 # ---------------------------------------------------------------------------
@@ -21,8 +22,7 @@ CORE_SCHEMA_STATEMENTS: tuple[str, ...] = (
         checksum    TEXT    NOT NULL,
         note        TEXT
     )
-    """
-    ,
+    """,
     """
     CREATE TABLE IF NOT EXISTS documents (
         id               INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -50,52 +50,41 @@ CORE_SCHEMA_STATEMENTS: tuple[str, ...] = (
         confidence       REAL CHECK (confidence IS NULL OR (confidence >= 0 AND confidence <= 1)),
         metadata         TEXT    NOT NULL DEFAULT '{}' CHECK (json_valid(metadata))
     )
-    """
-    ,
+    """,
     """
     CREATE INDEX IF NOT EXISTS idx_documents_space_status ON documents(space_id, status, created_at DESC)
-    """
-    ,
+    """,
     """
     CREATE INDEX IF NOT EXISTS idx_documents_status_created ON documents(status, created_at DESC)
-    """
-    ,
+    """,
     """
     CREATE INDEX IF NOT EXISTS idx_documents_importance ON documents(importance)
-    """
-    ,
+    """,
     """
     CREATE INDEX IF NOT EXISTS idx_documents_last_access ON documents(last_access_time)
-    """
-    ,
+    """,
     """
     CREATE INDEX IF NOT EXISTS idx_documents_session ON documents(session_id) WHERE session_id IS NOT NULL
-    """
-    ,
+    """,
     """
     CREATE INDEX IF NOT EXISTS idx_documents_persona ON documents(persona_id) WHERE persona_id IS NOT NULL
-    """
-    ,
+    """,
     """
     CREATE INDEX IF NOT EXISTS idx_documents_superseded_by ON documents(superseded_by) WHERE superseded_by IS NOT NULL
-    """
-    ,
+    """,
     """
     CREATE INDEX IF NOT EXISTS idx_documents_valid_to ON documents(valid_to) WHERE valid_to IS NOT NULL
-    """
-    ,
+    """,
     """
     CREATE INDEX IF NOT EXISTS idx_documents_tx_to ON documents(tx_to) WHERE tx_to IS NOT NULL
-    """
-    ,
+    """,
     """
     CREATE VIRTUAL TABLE IF NOT EXISTS livingmemory_memories_fts USING fts5(
         content,
         doc_id UNINDEXED,
         tokenize='unicode61'
     )
-    """
-    ,
+    """,
     """
     CREATE TABLE IF NOT EXISTS vector_index_generations (
         generation        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -112,18 +101,15 @@ CORE_SCHEMA_STATEMENTS: tuple[str, ...] = (
         last_memory_id    INTEGER,
         error             TEXT
     )
-    """
-    ,
+    """,
     """
     CREATE UNIQUE INDEX IF NOT EXISTS ux_vector_generations_active
         ON vector_index_generations(state) WHERE state = 'active'
-    """
-    ,
+    """,
     """
     CREATE UNIQUE INDEX IF NOT EXISTS ux_vector_generations_building_fp
         ON vector_index_generations(fingerprint) WHERE state = 'building'
-    """
-    ,
+    """,
 )
 
 # ---------------------------------------------------------------------------
@@ -145,8 +131,7 @@ GRAPH_SCHEMA_STATEMENTS: tuple[str, ...] = (
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
     )
-    """
-    ,
+    """,
     """
     CREATE TABLE IF NOT EXISTS graph_edges (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -164,8 +149,7 @@ GRAPH_SCHEMA_STATEMENTS: tuple[str, ...] = (
         FOREIGN KEY(source_node_id) REFERENCES graph_nodes(id) ON DELETE CASCADE,
         FOREIGN KEY(target_node_id) REFERENCES graph_nodes(id) ON DELETE CASCADE
     )
-    """
-    ,
+    """,
     """
     CREATE TABLE IF NOT EXISTS graph_entries (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -183,8 +167,7 @@ GRAPH_SCHEMA_STATEMENTS: tuple[str, ...] = (
         updated_at TEXT NOT NULL,
         FOREIGN KEY(edge_id) REFERENCES graph_edges(id) ON DELETE CASCADE
     )
-    """
-    ,
+    """,
     """
     CREATE TABLE IF NOT EXISTS graph_entry_nodes (
         entry_id INTEGER NOT NULL,
@@ -193,13 +176,11 @@ GRAPH_SCHEMA_STATEMENTS: tuple[str, ...] = (
         FOREIGN KEY(entry_id) REFERENCES graph_entries(id) ON DELETE CASCADE,
         FOREIGN KEY(node_id) REFERENCES graph_nodes(id) ON DELETE CASCADE
     )
-    """
-    ,
+    """,
     """
     CREATE VIRTUAL TABLE IF NOT EXISTS livingmemory_graph_entries_fts
     USING fts5(content, entry_id UNINDEXED, tokenize='unicode61')
-    """
-    ,
+    """,
     "CREATE INDEX IF NOT EXISTS idx_graph_nodes_canonical ON graph_nodes(canonical_value)",
     "CREATE INDEX IF NOT EXISTS idx_graph_edges_memory_id ON graph_edges(source_memory_id)",
     "CREATE INDEX IF NOT EXISTS idx_graph_entries_memory_id ON graph_entries(source_memory_id)",
@@ -234,8 +215,7 @@ ATOM_SCHEMA_STATEMENTS: tuple[str, ...] = (
         persona_id TEXT,
         metadata TEXT DEFAULT '{}'
     )
-    """
-    ,
+    """,
     "CREATE INDEX IF NOT EXISTS idx_atoms_parent ON memory_atoms(parent_memory_id)",
     "CREATE INDEX IF NOT EXISTS idx_atoms_status ON memory_atoms(status)",
     "CREATE INDEX IF NOT EXISTS idx_atoms_expires ON memory_atoms(expires_at)",
@@ -244,25 +224,21 @@ ATOM_SCHEMA_STATEMENTS: tuple[str, ...] = (
     """
     CREATE INDEX IF NOT EXISTS idx_atoms_scope_status
     ON memory_atoms(status, session_id, persona_id)
-    """
-    ,
+    """,
     """
     CREATE INDEX IF NOT EXISTS idx_atoms_status_expires
     ON memory_atoms(status, expires_at)
-    """
-    ,
+    """,
     """
     CREATE VIRTUAL TABLE IF NOT EXISTS memory_atoms_fts
     USING fts5(content, atom_id UNINDEXED, tokenize='unicode61')
-    """
-    ,
+    """,
     """
     CREATE TABLE IF NOT EXISTS atom_store_fts_state (
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
     )
-    """
-    ,
+    """,
 )
 
 # Conversation store schema (upstream storage/conversation_store.py).
@@ -278,8 +254,7 @@ CONVERSATION_SCHEMA_STATEMENTS: tuple[str, ...] = (
         participants TEXT DEFAULT '[]',
         metadata TEXT DEFAULT '{}'
     )
-    """
-    ,
+    """,
     """
     CREATE TABLE IF NOT EXISTS messages (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -294,8 +269,7 @@ CONVERSATION_SCHEMA_STATEMENTS: tuple[str, ...] = (
         metadata TEXT DEFAULT '{}',
         FOREIGN KEY (session_id) REFERENCES sessions(session_id)
     )
-    """
-    ,
+    """,
     "CREATE INDEX IF NOT EXISTS idx_session_id ON sessions(session_id)",
     "CREATE INDEX IF NOT EXISTS idx_last_active ON sessions(last_active_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_msg_session ON messages(session_id, timestamp DESC)",
@@ -312,8 +286,7 @@ MEMORY_SOURCE_SCHEMA_STATEMENTS: tuple[str, ...] = (
         created_at REAL NOT NULL,
         updated_at REAL NOT NULL
     )
-    """
-    ,
+    """,
 )
 
 # User profile tables (upstream storage/schema.py PROFILE_SCHEMA_STATEMENTS).
@@ -330,13 +303,11 @@ PROFILE_SCHEMA_STATEMENTS: tuple[str, ...] = (
         updated_at REAL NOT NULL,
         UNIQUE(scope, persona_id)
     )
-    """
-    ,
+    """,
     """
     CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_scope_persona
     ON memory_profiles(scope, COALESCE(persona_id, ''))
-    """
-    ,
+    """,
     """
     CREATE TABLE IF NOT EXISTS memory_profile_history (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -349,13 +320,11 @@ PROFILE_SCHEMA_STATEMENTS: tuple[str, ...] = (
         created_at REAL NOT NULL,
         FOREIGN KEY(profile_id) REFERENCES memory_profiles(id) ON DELETE CASCADE
     )
-    """
-    ,
+    """,
     """
     CREATE INDEX IF NOT EXISTS idx_profile_history_profile
     ON memory_profile_history(profile_id, created_at DESC)
-    """
-    ,
+    """,
 )
 
 # External memory API schema (upstream storage/schema.py
@@ -376,16 +345,14 @@ EXTERNAL_API_SCHEMA_STATEMENTS: tuple[str, ...] = (
         last_used_at REAL,
         revoked_at REAL
     )
-    """
-    ,
+    """,
     """
     CREATE TABLE IF NOT EXISTS external_api_idempotency (
         idempotency_key TEXT PRIMARY KEY,
         memory_id INTEGER NOT NULL,
         created_at REAL NOT NULL
     )
-    """
-    ,
+    """,
     "CREATE INDEX IF NOT EXISTS idx_external_api_keys_prefix ON external_api_keys(key_prefix)",
     "CREATE INDEX IF NOT EXISTS idx_external_api_idempotency_created ON external_api_idempotency(created_at)",
 )
@@ -402,8 +369,7 @@ DB_VERSION_SCHEMA_STATEMENTS: tuple[str, ...] = (
         migrated_at TEXT NOT NULL,
         migration_duration_seconds REAL
     )
-    """
-    ,
+    """,
 )
 
 MIGRATION_STATUS_SCHEMA_STATEMENTS: tuple[str, ...] = (
@@ -413,8 +379,7 @@ MIGRATION_STATUS_SCHEMA_STATEMENTS: tuple[str, ...] = (
         value TEXT,
         updated_at TEXT
     )
-    """
-    ,
+    """,
 )
 
 # Statement groups applied by runtime initialize() (all idempotent).
@@ -431,9 +396,7 @@ RUNTIME_SCHEMA_STATEMENT_GROUPS: tuple[tuple[str, ...], ...] = (
 )
 
 RUNTIME_SCHEMA_STATEMENTS: tuple[str, ...] = tuple(
-    statement
-    for group in RUNTIME_SCHEMA_STATEMENT_GROUPS
-    for statement in group
+    statement for group in RUNTIME_SCHEMA_STATEMENT_GROUPS for statement in group
 )
 
 __all__ = [

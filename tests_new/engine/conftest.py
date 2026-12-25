@@ -1,15 +1,9 @@
 """Shared fixtures for the engine layer tests (W2a)."""
-from __future__ import annotations
 
-import sys
-from pathlib import Path
+from __future__ import annotations
 
 import pytest
 import pytest_asyncio
-
-WORKTREE_ROOT = Path(__file__).resolve().parents[2]
-if str(WORKTREE_ROOT) not in sys.path:
-    sys.path.insert(0, str(WORKTREE_ROOT))
 
 from livingmemory.engine.service import MemoryService
 from livingmemory.kernel.text_processor import TextProcessor

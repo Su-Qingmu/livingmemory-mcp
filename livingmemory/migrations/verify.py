@@ -12,17 +12,19 @@ Checks
 * supersede chain integrity on the target (superseded_by references resolve);
 * unmapped metadata key counts carried over from the importer stats.
 """
+
 from __future__ import annotations
 
 import hashlib
 import random
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any, Iterable
+from typing import Any
 
 from livingmemory.ports.types import DocumentQuery
 
 from .documents_importer import ALL_STATUSES, convert_row
-from .legacy_reader import LegacyDocumentRow, LegacyDatabaseReader
+from .legacy_reader import LegacyDatabaseReader, LegacyDocumentRow
 
 #: The reconciliation compares the WHOLE migrated row set (see
 #: documents_importer.ALL_STATUSES): a legacy database legitimately contains
@@ -91,7 +93,9 @@ _SAMPLE_FIELDS = (
 )
 
 
-def _expected_docs(rows: Iterable[LegacyDocumentRow]) -> tuple[dict[str, Any], dict[str, int]]:
+def _expected_docs(
+    rows: Iterable[LegacyDocumentRow],
+) -> tuple[dict[str, Any], dict[str, int]]:
     """Convert every convertible source row once; returns {doc_id: doc} + failure ids."""
     docs: dict[str, Any] = {}
     failed: dict[str, int] = {}
@@ -99,7 +103,9 @@ def _expected_docs(rows: Iterable[LegacyDocumentRow]) -> tuple[dict[str, Any], d
         try:
             result = convert_row(row)
         except ValueError:
-            failed["legacy-%d" % row.id if not row.doc_id else str(row.doc_id).strip()] = int(row.id)
+            failed[
+                f"legacy-{row.id:d}" if not row.doc_id else str(row.doc_id).strip()
+            ] = int(row.id)
             continue
         docs[result.doc.doc_id] = result.doc
     return docs, failed
@@ -137,10 +143,13 @@ async def reconcile(
     target_by_doc_id = {}
     for doc in target:
         target_by_doc_id[doc.doc_id] = doc
-    matched_ids = [doc_id for doc_id in (d.doc_id for d in expected.values()) if doc_id in target_by_doc_id]
+    matched_ids = [
+        doc_id
+        for doc_id in (d.doc_id for d in expected.values())
+        if doc_id in target_by_doc_id
+    ]
     checksum_pairs = [
-        (doc_id, target_by_doc_id[doc_id].text)
-        for doc_id in sorted(matched_ids)
+        (doc_id, target_by_doc_id[doc_id].text) for doc_id in sorted(matched_ids)
     ]
     result.checksum_target = aggregate_checksum(checksum_pairs)
     result.matched = len(matched_ids)
@@ -167,12 +176,14 @@ async def reconcile(
                 sv = getattr(src, fname)
                 dv = getattr(dst, fname)
                 if sv != dv:
-                    result.field_diffs.append({
-                        "doc_id": doc_id,
-                        "field": fname,
-                        "source": sv,
-                        "target": dv,
-                    })
+                    result.field_diffs.append(
+                        {
+                            "doc_id": doc_id,
+                            "field": fname,
+                            "source": sv,
+                            "target": dv,
+                        }
+                    )
         result.sample_size = len(sample)
 
     # -- supersede chain integrity on the target ------------------------------
@@ -190,6 +201,7 @@ async def reconcile(
 # M1.5 relationship integrity (ADR-023)
 # ---------------------------------------------------------------------------
 
+
 @dataclass(frozen=True, slots=True)
 class RelationSpec:
     """One relation the M1.5 migration has to reconcile."""
@@ -204,32 +216,97 @@ class RelationSpec:
 #: The relations required by ADR-023 (first seven) plus the additional
 #: document references that the import remaps into the new id space.
 RELATION_SPECS: tuple[RelationSpec, ...] = (
-    RelationSpec("memory_atoms.parent_memory_id -> documents.id",
-                 "memory_atoms", "parent_memory_id", "documents", "id"),
-    RelationSpec("graph_edges.source_node_id -> graph_nodes.id",
-                 "graph_edges", "source_node_id", "graph_nodes", "id"),
-    RelationSpec("graph_edges.target_node_id -> graph_nodes.id",
-                 "graph_edges", "target_node_id", "graph_nodes", "id"),
-    RelationSpec("graph_entries.edge_id -> graph_edges.id",
-                 "graph_entries", "edge_id", "graph_edges", "id"),
-    RelationSpec("graph_entry_nodes.entry_id -> graph_entries.id",
-                 "graph_entry_nodes", "entry_id", "graph_entries", "id"),
-    RelationSpec("graph_entry_nodes.node_id -> graph_nodes.id",
-                 "graph_entry_nodes", "node_id", "graph_nodes", "id"),
-    RelationSpec("messages.session_id -> sessions.session_id",
-                 "messages", "session_id", "sessions", "session_id"),
-    RelationSpec("memory_profile_history.profile_id -> memory_profiles.id",
-                 "memory_profile_history", "profile_id", "memory_profiles", "id"),
-    RelationSpec("memory_sources.memory_id -> documents.id",
-                 "memory_sources", "memory_id", "documents", "id"),
-    RelationSpec("graph_edges.source_memory_id -> documents.id",
-                 "graph_edges", "source_memory_id", "documents", "id"),
-    RelationSpec("graph_entries.source_memory_id -> documents.id",
-                 "graph_entries", "source_memory_id", "documents", "id"),
-    RelationSpec("graph_entries.vector_doc_id -> documents.id",
-                 "graph_entries", "vector_doc_id", "documents", "id"),
-    RelationSpec("external_api_idempotency.memory_id -> documents.id",
-                 "external_api_idempotency", "memory_id", "documents", "id"),
+    RelationSpec(
+        "memory_atoms.parent_memory_id -> documents.id",
+        "memory_atoms",
+        "parent_memory_id",
+        "documents",
+        "id",
+    ),
+    RelationSpec(
+        "graph_edges.source_node_id -> graph_nodes.id",
+        "graph_edges",
+        "source_node_id",
+        "graph_nodes",
+        "id",
+    ),
+    RelationSpec(
+        "graph_edges.target_node_id -> graph_nodes.id",
+        "graph_edges",
+        "target_node_id",
+        "graph_nodes",
+        "id",
+    ),
+    RelationSpec(
+        "graph_entries.edge_id -> graph_edges.id",
+        "graph_entries",
+        "edge_id",
+        "graph_edges",
+        "id",
+    ),
+    RelationSpec(
+        "graph_entry_nodes.entry_id -> graph_entries.id",
+        "graph_entry_nodes",
+        "entry_id",
+        "graph_entries",
+        "id",
+    ),
+    RelationSpec(
+        "graph_entry_nodes.node_id -> graph_nodes.id",
+        "graph_entry_nodes",
+        "node_id",
+        "graph_nodes",
+        "id",
+    ),
+    RelationSpec(
+        "messages.session_id -> sessions.session_id",
+        "messages",
+        "session_id",
+        "sessions",
+        "session_id",
+    ),
+    RelationSpec(
+        "memory_profile_history.profile_id -> memory_profiles.id",
+        "memory_profile_history",
+        "profile_id",
+        "memory_profiles",
+        "id",
+    ),
+    RelationSpec(
+        "memory_sources.memory_id -> documents.id",
+        "memory_sources",
+        "memory_id",
+        "documents",
+        "id",
+    ),
+    RelationSpec(
+        "graph_edges.source_memory_id -> documents.id",
+        "graph_edges",
+        "source_memory_id",
+        "documents",
+        "id",
+    ),
+    RelationSpec(
+        "graph_entries.source_memory_id -> documents.id",
+        "graph_entries",
+        "source_memory_id",
+        "documents",
+        "id",
+    ),
+    RelationSpec(
+        "graph_entries.vector_doc_id -> documents.id",
+        "graph_entries",
+        "vector_doc_id",
+        "documents",
+        "id",
+    ),
+    RelationSpec(
+        "external_api_idempotency.memory_id -> documents.id",
+        "external_api_idempotency",
+        "memory_id",
+        "documents",
+        "id",
+    ),
 )
 
 
@@ -306,10 +383,12 @@ def evaluate_relation(
         result.dangling_ids.append(child_id)
         seen_dangling.append(child_id)
         if len(result.samples) < sample_limit:
-            result.samples.append({
-                "child_id": child_id,
-                "missing_parent": value,
-            })
+            result.samples.append(
+                {
+                    "child_id": child_id,
+                    "missing_parent": value,
+                }
+            )
     result.unresolved_remap = len(list(extra_dangling))
     for child_id, value in extra_dangling:
         if child_id in seen_dangling:
@@ -317,8 +396,10 @@ def evaluate_relation(
         result.dangling += 1
         result.dangling_ids.append(child_id)
         if len(result.samples) < sample_limit:
-            result.samples.append({
-                "child_id": child_id,
-                "missing_parent": value,
-            })
+            result.samples.append(
+                {
+                    "child_id": child_id,
+                    "missing_parent": value,
+                }
+            )
     return result

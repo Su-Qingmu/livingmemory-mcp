@@ -1,14 +1,10 @@
 """Row conversion and import behavior (hard requirements 2 and 4)."""
+
 from __future__ import annotations
 
 import asyncio
-import sys
-from pathlib import Path
-import pytest
 
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(_PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(_PROJECT_ROOT))
+import pytest
 
 from livingmemory.migrations.documents_importer import (
     DocumentsImporter,
@@ -16,13 +12,22 @@ from livingmemory.migrations.documents_importer import (
     convert_row,
     parse_timestamp,
 )
-from livingmemory.migrations.legacy_reader import LegacyDatabaseReader, LegacyDocumentRow
-
+from livingmemory.migrations.legacy_reader import (
+    LegacyDatabaseReader,
+    LegacyDocumentRow,
+)
 from tests_new.migration.fakes import FakeDocumentStore
 
 
 def _row(**kw):
-    base = dict(id=1, text="hello", doc_id="d1", metadata="{}", created_at=None, updated_at=None)
+    base = {
+        "id": 1,
+        "text": "hello",
+        "doc_id": "d1",
+        "metadata": "{}",
+        "created_at": None,
+        "updated_at": None,
+    }
     base.update(kw)
     return LegacyDocumentRow(**base)
 
@@ -37,7 +42,9 @@ def test_parse_timestamp_epoch_and_numeric():
 
 
 def test_parse_timestamp_iso_formats():
-    assert parse_timestamp("2026-01-01 10:30:00") == parse_timestamp("2026-01-01T10:30:00")
+    assert parse_timestamp("2026-01-01 10:30:00") == parse_timestamp(
+        "2026-01-01T10:30:00"
+    )
     assert parse_timestamp("2026-01-01T10:30:00Z") is not None
     assert parse_timestamp("2026-01-01T18:30:00+08:00") is not None
 
@@ -45,14 +52,23 @@ def test_parse_timestamp_iso_formats():
 # -- convert_row ---------------------------------------------------------------
 def test_promotes_all_core_keys():
     meta = '{"importance": 0.8, "status": "archived", "session_id": "s1", "persona_id": "p1", "access_count": 4, "last_access_time": 1760000000.0, "confidence": 0.7}'
-    res = convert_row(_row(metadata=meta, created_at="2026-01-01 10:00:00", updated_at="2026-01-01 11:00:00"))
+    res = convert_row(
+        _row(
+            metadata=meta,
+            created_at="2026-01-01 10:00:00",
+            updated_at="2026-01-01 11:00:00",
+        )
+    )
     d = res.doc
     assert d.importance == 0.8 and d.status == "archived"
     assert d.session_id == "s1" and d.persona_id == "p1"
     assert d.access_count == 4 and d.last_access_time == 1760000000.0
     assert d.confidence == 0.7
     # promoted keys must NOT linger in metadata; legacy_memory_id always present
-    assert all(k not in d.metadata for k in ("importance", "status", "session_id", "persona_id", "access_count"))
+    assert all(
+        k not in d.metadata
+        for k in ("importance", "status", "session_id", "persona_id", "access_count")
+    )
     assert d.metadata["legacy_memory_id"] == 1
 
 
@@ -64,7 +80,11 @@ def test_unmapped_keys_stay_in_metadata_and_counted():
     assert d.metadata["create_time"] == 123.0
     assert d.metadata["summary_schema_version"] == "v1"
     # every non-promoted key counts as unmapped; promoted keys do not
-    assert set(res.unmapped_keys) == {"memory_type", "create_time", "summary_schema_version"}
+    assert set(res.unmapped_keys) == {
+        "memory_type",
+        "create_time",
+        "summary_schema_version",
+    }
 
 
 def test_unconvertible_value_goes_back_to_metadata():
@@ -113,7 +133,12 @@ def _run_import(legacy_db, store):
     reader = LegacyDatabaseReader(legacy_db)
     try:
         importer = DocumentsImporter(store, batch_size=3)
-        return asyncio.run(importer.run(reader.iterate_documents(batch_size=3), source_count=reader.count_documents()))
+        return asyncio.run(
+            importer.run(
+                reader.iterate_documents(batch_size=3),
+                source_count=reader.count_documents(),
+            )
+        )
     finally:
         reader.close()
 
@@ -153,7 +178,11 @@ def test_resume_is_idempotent_by_doc_id(legacy_db):
     reader = LegacyDatabaseReader(legacy_db)
     try:
         importer = DocumentsImporter(store, batch_size=3)
-        second = asyncio.run(importer.run(reader.iterate_documents(batch_size=3), source_count=8, resume=True))
+        second = asyncio.run(
+            importer.run(
+                reader.iterate_documents(batch_size=3), source_count=8, resume=True
+            )
+        )
     finally:
         reader.close()
     assert first.migrated == 8

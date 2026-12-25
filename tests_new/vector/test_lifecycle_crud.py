@@ -1,4 +1,5 @@
 """Lifecycle, disabled branch, CRUD, validation, transaction and reconcile tests."""
+
 from __future__ import annotations
 
 import importlib
@@ -189,7 +190,9 @@ async def test_add_texts_and_search_by_text(vector_index, provider):
         calls.append(list(batch))
         return await provider.embed_texts(batch)
 
-    assert await vector_index.add_texts([13], ["custom callback text"], embed=embed) == 1
+    assert (
+        await vector_index.add_texts([13], ["custom callback text"], embed=embed) == 1
+    )
     assert calls == [["custom callback text"]]
     assert (await vector_index.stats()).count == 4
     query = (await provider.embed_texts(["custom callback text"]))[0]
@@ -247,8 +250,12 @@ async def test_caller_validation_dimension_mismatch_and_k_bounds(vector_index):
         await vector_index.search_by_vector(basis(0, dim=8))
     with pytest.raises(InvalidRequestError):
         await vector_index.search_by_vector(basis(0), allowed_ids={0})
-    assert [hit.memory_id for hit in await vector_index.search_by_vector(basis(0), k=1)] == [1]
-    assert [hit.memory_id for hit in await vector_index.search_by_vector(basis(0), k=100)] == [1]
+    assert [
+        hit.memory_id for hit in await vector_index.search_by_vector(basis(0), k=1)
+    ] == [1]
+    assert [
+        hit.memory_id for hit in await vector_index.search_by_vector(basis(0), k=100)
+    ] == [1]
 
 
 @pytest.mark.asyncio
@@ -276,7 +283,9 @@ async def test_reconcile_reports_missing_and_removes_orphans(
     first = await vector_index.reconcile({2, 3, 4})
     assert first == {"missing": 1, "orphan": 1, "repaired": 1}
     assert (await vector_index.stats()).count == 2
-    remaining = {hit.memory_id for hit in await vector_index.search_by_vector(basis(0), k=100)}
+    remaining = {
+        hit.memory_id for hit in await vector_index.search_by_vector(basis(0), k=100)
+    }
     assert remaining == {2, 3}
     assert await vector_index.reconcile({2, 3, 4}) == {
         "missing": 1,
@@ -297,7 +306,9 @@ async def test_reconcile_reports_missing_and_removes_orphans(
     await reopened.initialize()
     try:
         assert (await reopened.stats()).count == 2
-        ids = {hit.memory_id for hit in await reopened.search_by_vector(basis(0), k=100)}
+        ids = {
+            hit.memory_id for hit in await reopened.search_by_vector(basis(0), k=100)
+        }
         assert ids == {2, 3}
     finally:
         await reopened.close()

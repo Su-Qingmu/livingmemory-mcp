@@ -18,6 +18,7 @@ Note: running pytest/coverage inside the layout writes untracked artefacts
 (.pytest_cache, .coverage).  The coverage data file is redirected out of the
 layout via COVERAGE_FILE so the plugin tree stays untouched.
 """
+
 from __future__ import annotations
 
 import os
@@ -34,10 +35,19 @@ BASELINE_COLLECTED = 1763
 BASELINE_DESELECTED = 2
 BASELINE_PASSED = 1762
 BASELINE_FAILED = 1
-EXPECTED_ONLY_FAILURE = "tests/test_dashboard_assets.py::test_dashboard_build_outputs_are_current"
+EXPECTED_ONLY_FAILURE = (
+    "tests/test_dashboard_assets.py::test_dashboard_build_outputs_are_current"
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]  # .../wt-w3-testing
-_DEFAULT_LAYOUT = _REPO_ROOT.parent / "reference" / "AstrBot" / "data" / "plugins" / "astrbot_plugin_livingmemory"
+_DEFAULT_LAYOUT = (
+    _REPO_ROOT.parent
+    / "reference"
+    / "AstrBot"
+    / "data"
+    / "plugins"
+    / "astrbot_plugin_livingmemory"
+)
 _DEFAULT_PYTHON = _REPO_ROOT.parent / ".venvs" / "lm-astrbot" / "Scripts" / "python.exe"
 
 
@@ -57,10 +67,14 @@ def _gates_or_skip(*, need_opt_in: bool):
         )
     layout = _layout()
     if not (layout / "pytest.ini").is_file():
-        pytest.skip(f"AstrBot CI layout not found: {layout} (trigger condition for the legacy regression run)")
+        pytest.skip(
+            f"AstrBot CI layout not found: {layout} (trigger condition for the legacy regression run)"
+        )
     py = _interpreter()
     if not py.is_file():
-        pytest.skip(f"AstrBot venv interpreter not found: {py} (trigger condition for the legacy regression run)")
+        pytest.skip(
+            f"AstrBot venv interpreter not found: {py} (trigger condition for the legacy regression run)"
+        )
     return layout, py
 
 
@@ -99,7 +113,12 @@ def _parse_collect_summary(output: str) -> dict:
     m = re.search(r"(\d+)/(\d+) tests collected \((\d+) deselected\)", tail)
     if not m:
         pytest.fail(f"could not parse collect-only summary from: {tail!r}")
-    return {"collected": int(m.group(1)), "total": int(m.group(2)), "deselected": int(m.group(3)), "line": tail}
+    return {
+        "collected": int(m.group(1)),
+        "total": int(m.group(2)),
+        "deselected": int(m.group(3)),
+        "line": tail,
+    }
 
 
 def test_legacy_collect_only_matches_m01_baseline():
@@ -107,7 +126,10 @@ def test_legacy_collect_only_matches_m01_baseline():
     layout, py = _gates_or_skip(need_opt_in=False)
     output = _run(py, layout, ["pytest", "--collect-only", "-q"], timeout_s=300)
     parsed = _parse_collect_summary(output)
-    assert parsed["collected"] == BASELINE_COLLECTED, (parsed["line"], BASELINE_COLLECTED)
+    assert parsed["collected"] == BASELINE_COLLECTED, (
+        parsed["line"],
+        BASELINE_COLLECTED,
+    )
     assert parsed["deselected"] == BASELINE_DESELECTED, parsed["line"]
 
 

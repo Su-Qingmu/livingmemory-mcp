@@ -17,6 +17,7 @@ message origin) becomes the standalone `space_id` filter; the upstream
 adapter filter has no counterpart in a host-less service and is therefore
 not applied (upstream behaves the same way when no adapter context is set).
 """
+
 from __future__ import annotations
 
 import re
@@ -24,7 +25,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from livingmemory.kernel.text_processor import TextProcessor
-from livingmemory.logging import logger
 from livingmemory.ports.context import RequestContext
 from livingmemory.ports.document_store import DocumentStore
 from livingmemory.ports.types import DocumentQuery

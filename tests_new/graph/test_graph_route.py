@@ -1,4 +1,5 @@
 """W2b2: the graph route is wired end to end (write -> index -> recall)."""
+
 from __future__ import annotations
 
 import pytest

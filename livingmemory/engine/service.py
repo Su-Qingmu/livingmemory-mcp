@@ -8,6 +8,7 @@ Lifecycle order follows ports-contract §6:
 The service is host-free: no AstrBot import, no SQLite access above the
 storage layer, no FAISS access above the vector layer.
 """
+
 from __future__ import annotations
 
 from typing import Any
@@ -20,9 +21,9 @@ from livingmemory.engine.retrieval.rrf_fusion import RRFFusion
 from livingmemory.engine.retrieval.vector_retriever import VectorRoute
 from livingmemory.engine.search import MemoryRecall, MemorySearch
 from livingmemory.engine.write import MemoryWriter
-from livingmemory.logging import logger
 from livingmemory.kernel.graph_extractor import GraphExtractor
 from livingmemory.kernel.text_processor import TextProcessor
+from livingmemory.logging import logger
 from livingmemory.storage import create_document_store
 
 

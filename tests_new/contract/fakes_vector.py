@@ -7,11 +7,9 @@ from livingmemory.ports import (
     AgentIdentity,
     AuthenticationError,
     CapabilityUnavailableError,
-    ConflictError,
-    InvalidRequestError,
-    NotFoundError,
-    PermissionDeniedError,
     IndexMetadata,
+    InvalidRequestError,
+    PermissionDeniedError,
     VectorHit,
     VectorIndexStats,
 )
@@ -19,6 +17,7 @@ from livingmemory.ports import (
 
 def _now() -> float:
     return time.time()
+
 
 # ---------------------------------------------------------------------------
 # Fake identity / auth
@@ -34,7 +33,11 @@ class FakeIdentityResolver:
         self._tokens[token] = identity
 
     async def resolve(self, credential: str) -> AgentIdentity:
-        if not credential or credential not in self._tokens or credential in self._revoked:
+        if (
+            not credential
+            or credential not in self._tokens
+            or credential in self._revoked
+        ):
             raise AuthenticationError("invalid credential")
         identity = self._tokens[credential]
         if identity.status != "active":
@@ -43,7 +46,9 @@ class FakeIdentityResolver:
 
     def authorize(self, identity: AgentIdentity, *, space_id: str, need):
         grant = identity.grant_for(space_id)
-        allowed = grant is not None and (grant.can_write if need == "write" else grant.can_read)
+        allowed = grant is not None and (
+            grant.can_write if need == "write" else grant.can_read
+        )
         if not allowed:
             raise PermissionDeniedError(f"no {need} grant for space {space_id!r}")
         return grant
@@ -108,23 +113,40 @@ class FakeVectorIndex:
         await self.add(memory_ids, vecs)
         return len(vecs)
 
-    async def search_by_vector(self, query_vector, *, k: int = 5, allowed_ids=None) -> list:
+    async def search_by_vector(
+        self, query_vector, *, k: int = 5, allowed_ids=None
+    ) -> list:
         self._guard()
         if not (1 <= k <= 100):
             raise InvalidRequestError("k out of range")
+
         def score(vec):
             num = sum(a * b for a, b in zip(query_vector, vec))
             return num
+
         candidates = self._vectors.items()
         if allowed_ids is not None:
             candidates = [(mid, v) for mid, v in candidates if mid in allowed_ids]
-        ranked = sorted((score(v) if len(v) == len(query_vector) else -1.0, mid) for mid, v in candidates)
+        ranked = sorted(
+            (score(v) if len(v) == len(query_vector) else -1.0, mid)
+            for mid, v in candidates
+        )
         return [VectorHit(memory_id=mid, score=sc) for sc, mid in reversed(ranked[-k:])]
 
     async def search_by_text(self, text, *, k: int = 5, allowed_ids=None) -> list:
-        raise CapabilityUnavailableError("no provider bound in fake; use search_by_vector")
+        raise CapabilityUnavailableError(
+            "no provider bound in fake; use search_by_vector"
+        )
 
-    async def rebuild(self, source, *, embed=None, batch_size: int = 64, resume: bool = True, on_progress=None):
+    async def rebuild(
+        self,
+        source,
+        *,
+        embed=None,
+        batch_size: int = 64,
+        resume: bool = True,
+        on_progress=None,
+    ):
         """Rebuild per the frozen contract (vector_index.py docstring, ADR-017).
 
         * No embed callback (and no bound provider) -> CapabilityUnavailableError
@@ -136,18 +158,25 @@ class FakeVectorIndex:
         """
         self._guard()
         from livingmemory.ports import RebuildReport
+
         if embed is None:
             raise CapabilityUnavailableError(
                 "embedding provider is unavailable: pass an embed callback or configure a provider"
             )
-        items = [pair async for pair in source] if hasattr(source, "__aiter__") else list(source)
+        items = (
+            [pair async for pair in source]
+            if hasattr(source, "__aiter__")
+            else list(source)
+        )
         step = max(1, batch_size)
         processed = 0
         for start in range(0, len(items), step):
             batch = items[start : start + step]
             vecs = await embed([text for _, text in batch])
             if len(vecs) != len(batch):
-                raise CapabilityUnavailableError("embedding provider returned no vectors for the batch")
+                raise CapabilityUnavailableError(
+                    "embedding provider returned no vectors for the batch"
+                )
             await self.add([mid for mid, _ in batch], vecs)
             processed += len(batch)
             if on_progress is not None:
@@ -181,7 +210,12 @@ class FakeVectorIndex:
         return 0
 
     async def stats(self):
-        return VectorIndexStats(enabled=self._enabled, dimension=self._dimension, count=len(self._vectors), metadata=self._generation)
+        return VectorIndexStats(
+            enabled=self._enabled,
+            dimension=self._dimension,
+            count=len(self._vectors),
+            metadata=self._generation,
+        )
 
     async def reconcile(self, expected_ids, *, remove_orphans: bool = True) -> dict:
         self._guard()

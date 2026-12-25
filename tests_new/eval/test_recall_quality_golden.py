@@ -4,6 +4,7 @@ Adapted from upstream tests/eval/test_recall_golden.py: same shape (metrics +
 baseline.json + tolerance), independent implementation over the frozen port
 layer.  Runs only with -m eval (excluded by tests_new/pytest.ini addopts).
 """
+
 from __future__ import annotations
 
 import json

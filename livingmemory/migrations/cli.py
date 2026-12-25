@@ -19,6 +19,7 @@ created by livingmemory.storage.create_document_store (W1-core); when that
 factory is not present yet the CLI can accept an injected/dotted-path factory
 (tests and ops fallback), otherwise it exits 2 with an explicit error.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -28,14 +29,15 @@ import json
 import sys
 import time
 from collections import Counter
-from typing import Any, Callable, TextIO
+from collections.abc import Callable
+from typing import Any, TextIO
 
-from .documents_importer import DocumentsImporter, RowError, convert_row
 from livingmemory.ports.document_store import PORTABLE_FTS_TABLES
 
+from .documents_importer import DocumentsImporter, RowError, convert_row
 from .legacy_reader import LegacyDatabaseReader, LegacySchemaError, file_sha256
 from .runtime_importer import RuntimeTableImporter, supports_runtime_migration
-from .staging import export_staging, iter_staging, load_manifest
+from .staging import export_staging, iter_staging
 from .verify import reconcile
 
 SCHEMA_VERSION = "1"
@@ -47,73 +49,166 @@ def build_parser() -> argparse.ArgumentParser:
         prog="migrate_legacy_db",
         description="Migrate the legacy AstrBot plugin database (read-only) into the standalone storage.",
     )
-    p.add_argument("--source", required=True, help="path to the legacy SQLite database (opened read-only)")
-    p.add_argument("--target", help="path to the new standalone database (required unless --dry-run)")
-    p.add_argument("--dry-run", action="store_true", help="plan only; zero writes, target file never created")
-    p.add_argument("--validate", action="store_true", help="run reconciliation after import and fail on mismatch")
-    p.add_argument("--resume", action="store_true", help="skip rows already present in the target (idempotent by doc_id)")
+    p.add_argument(
+        "--source",
+        required=True,
+        help="path to the legacy SQLite database (opened read-only)",
+    )
+    p.add_argument(
+        "--target",
+        help="path to the new standalone database (required unless --dry-run)",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="plan only; zero writes, target file never created",
+    )
+    p.add_argument(
+        "--validate",
+        action="store_true",
+        help="run reconciliation after import and fail on mismatch",
+    )
+    p.add_argument(
+        "--resume",
+        action="store_true",
+        help="skip rows already present in the target (idempotent by doc_id)",
+    )
     p.add_argument("--batch-size", type=int, default=500)
-    p.add_argument("--sample-size", type=int, default=25, help="rows compared field-by-field during --validate")
-    p.add_argument("--staging", help="optional JSONL staging path (export then import from it)")
+    p.add_argument(
+        "--sample-size",
+        type=int,
+        default=25,
+        help="rows compared field-by-field during --validate",
+    )
+    p.add_argument(
+        "--staging", help="optional JSONL staging path (export then import from it)"
+    )
     p.add_argument("--report", help="write the JSON migration report to this path")
-    p.add_argument("--failures", help="write per-row failures as JSONL to this path "
-                                      "(default: <report>.failures.jsonl or <stdout-only>)")
-    p.add_argument("--store-factory", help="dotted path to a DocumentStore factory (default: livingmemory.storage.create_document_store)")
+    p.add_argument(
+        "--failures",
+        help="write per-row failures as JSONL to this path "
+        "(default: <report>.failures.jsonl or <stdout-only>)",
+    )
+    p.add_argument(
+        "--store-factory",
+        help="dotted path to a DocumentStore factory (default: livingmemory.storage.create_document_store)",
+    )
     p.add_argument("--quiet", action="store_true")
     return p
 
 
-def _resolve_store_factory(explicit: str | None, injected: Callable[..., Any] | None) -> Callable[..., Any]:
+def _resolve_store_factory(
+    explicit: str | None, injected: Callable[..., Any] | None
+) -> Callable[..., Any]:
     if injected is not None:
         return injected
     if explicit:
         module_name, _, attr = explicit.rpartition(".")
         if not module_name:
-            raise ImportError("store factory must be a dotted path like pkg.module.factory")
+            raise ImportError(
+                "store factory must be a dotted path like pkg.module.factory"
+            )
         return getattr(importlib.import_module(module_name), attr)
     from livingmemory.storage import create_document_store  # provided by W1-core
+
     return create_document_store
 
 
 def _print_human(report: dict[str, Any], stream: TextIO) -> None:
-    mode = "dry-run" if report.get("dry_run") else ("staging+import" if report.get("staging") else "import")
-    print("== %s (%s) ==" % (TOOL_NAME, mode), file=stream)
-    print("source            : %s (sha256 %s)" % (report.get("source"), report.get("source_sha256", "-")[:12]), file=stream)
-    print("documents rows    : %s" % report.get("source_rows"), file=stream)
+    mode = (
+        "dry-run"
+        if report.get("dry_run")
+        else ("staging+import" if report.get("staging") else "import")
+    )
+    print(f"== {TOOL_NAME} ({mode}) ==", file=stream)
+    print(
+        "source            : {} (sha256 {})".format(
+            report.get("source"), report.get("source_sha256", "-")[:12]
+        ),
+        file=stream,
+    )
+    print("documents rows    : {}".format(report.get("source_rows")), file=stream)
     if report.get("dry_run"):
-        print("would migrate     : %s" % report.get("would_migrate"), file=stream)
-        print("estimated         : %s ms" % report.get("estimated_duration_ms"), file=stream)
-        print("validation plan   : %s" % "; ".join(report.get("validation_plan", [])), file=stream)
+        print("would migrate     : {}".format(report.get("would_migrate")), file=stream)
+        print(
+            "estimated         : {} ms".format(report.get("estimated_duration_ms")),
+            file=stream,
+        )
+        print(
+            "validation plan   : {}".format(
+                "; ".join(report.get("validation_plan", []))
+            ),
+            file=stream,
+        )
     else:
-        print("target            : %s" % report.get("target"), file=stream)
-        print("migrated/skipped/failed: %s / %s / %s" % (
-            report.get("migrated"), report.get("skipped"), report.get("failed")), file=stream)
-        print("tx_from/tx_to/valid inferred: %s / %s / %s" % (
-            report.get("tx_from_inferred"), report.get("tx_to_inferred"), report.get("valid_inferred")), file=stream)
-        print("checksum match    : %s" % report.get("checksum_match"), file=stream)
-    print("unmapped metadata : %s" % json.dumps(report.get("unmapped_metadata_keys", {}), ensure_ascii=False), file=stream)
+        print("target            : {}".format(report.get("target")), file=stream)
+        print(
+            "migrated/skipped/failed: {} / {} / {}".format(
+                report.get("migrated"), report.get("skipped"), report.get("failed")
+            ),
+            file=stream,
+        )
+        print(
+            "tx_from/tx_to/valid inferred: {} / {} / {}".format(
+                report.get("tx_from_inferred"),
+                report.get("tx_to_inferred"),
+                report.get("valid_inferred"),
+            ),
+            file=stream,
+        )
+        print(
+            "checksum match    : {}".format(report.get("checksum_match")), file=stream
+        )
+    print(
+        "unmapped metadata : {}".format(
+            json.dumps(report.get("unmapped_metadata_keys", {}), ensure_ascii=False)
+        ),
+        file=stream,
+    )
     not_migrated = report.get("tables_not_migrated", [])
     if not_migrated:
         print("not migrated (pending architect decision):", file=stream)
         for t in not_migrated:
-            print("  - %s: rows=%s cols=%s" % (t["name"], t.get("row_count"), len(t.get("columns", []))), file=stream)
+            print(
+                "  - {}: rows={} cols={}".format(
+                    t["name"], t.get("row_count"), len(t.get("columns", []))
+                ),
+                file=stream,
+            )
     runtime = report.get("runtime_tables") or {}
-    print("runtime tables    : %s" % runtime.get("status", "-"), file=stream)
+    print("runtime tables    : {}".format(runtime.get("status", "-")), file=stream)
     for item in runtime.get("tables", []):
-        print("  - %s: src=%s imported=%s skipped=%s failed=%s target=%s checksum=%s" % (
-            item.get("table"), item.get("source_rows"), item.get("imported"),
-            item.get("skipped"), item.get("failed"), item.get("target_rows"),
-            item.get("target_matches_expected")), file=stream)
+        print(
+            "  - {}: src={} imported={} skipped={} failed={} target={} checksum={}".format(
+                item.get("table"),
+                item.get("source_rows"),
+                item.get("imported"),
+                item.get("skipped"),
+                item.get("failed"),
+                item.get("target_rows"),
+                item.get("target_matches_expected"),
+            ),
+            file=stream,
+        )
     relations = report.get("relationship_integrity") or {}
     precheck = relations.get("precheck") or []
     postcheck = relations.get("postcheck") or []
-    print("dangling refs     : precheck=%s postcheck=%s" % (
-        sum(int(r.get("dangling", 0)) for r in precheck),
-        sum(int(r.get("dangling", 0)) for r in postcheck)), file=stream)
+    print(
+        "dangling refs     : precheck={} postcheck={}".format(
+            sum(int(r.get("dangling", 0)) for r in precheck),
+            sum(int(r.get("dangling", 0)) for r in postcheck),
+        ),
+        file=stream,
+    )
     for note in report.get("scope_notes", []):
-        print("scope note        : %s" % note, file=stream)
-    print("duration_ms       : %s" % report.get("duration_ms"), file=stream)
-    print("status            : %s (exit %s)" % (report.get("status"), report.get("exit_code")), file=stream)
+        print(f"scope note        : {note}", file=stream)
+    print("duration_ms       : {}".format(report.get("duration_ms")), file=stream)
+    print(
+        "status            : {} (exit {})".format(
+            report.get("status"), report.get("exit_code")
+        ),
+        file=stream,
+    )
 
 
 def _write_failures(path: str | None, records: list[dict[str, Any]]) -> None:
@@ -188,21 +283,30 @@ def _tables_not_migrated(reader: LegacyDatabaseReader) -> list[dict[str, Any]]:
                 "the source FTS content is not migrated verbatim"
             )
         else:
-            status = ("structure-checked, rows counted, read-only export planned "
-                       "- NOT migrated in M1 batch 1 (pending architect decision)")
-        out.append({
-            "name": t.name,
-            "exists": t.exists,
-            "columns": list(t.columns),
-            "row_count": t.row_count,
-            "status": status if t.exists else "absent in source",
-            "migrated": False,
-        })
+            status = (
+                "structure-checked, rows counted, read-only export planned "
+                "- NOT migrated in M1 batch 1 (pending architect decision)"
+            )
+        out.append(
+            {
+                "name": t.name,
+                "exists": t.exists,
+                "columns": list(t.columns),
+                "row_count": t.row_count,
+                "status": status if t.exists else "absent in source",
+                "migrated": False,
+            }
+        )
     return out
 
 
-def main(argv: list[str] | None = None, *, store_factory: Callable[..., Any] | None = None,
-         stdout: TextIO | None = None, stderr: TextIO | None = None) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    store_factory: Callable[..., Any] | None = None,
+    stdout: TextIO | None = None,
+    stderr: TextIO | None = None,
+) -> int:
     args = build_parser().parse_args(argv)
     out = stdout if stdout is not None else sys.stdout
 
@@ -243,7 +347,9 @@ def main(argv: list[str] | None = None, *, store_factory: Callable[..., Any] | N
     try:
         reader = LegacyDatabaseReader(args.source)
         if reader.documents_columns() is None:
-            raise LegacySchemaError("source database has no documents table; nothing this tool can migrate")
+            raise LegacySchemaError(
+                "source database has no documents table; nothing this tool can migrate"
+            )
         report["source_sha256"] = file_sha256(args.source)
         report["source_read_only_pragma"] = reader.assert_query_only()
         report["tables_not_migrated"] = _tables_not_migrated(reader)
@@ -257,7 +363,9 @@ def main(argv: list[str] | None = None, *, store_factory: Callable[..., Any] | N
             report["promoted_keys"] = plan["promoted"]
             # estimate: convert cost measured; import (port writes + checksums) ~3x
             report["estimated_duration_ms"] = round(plan["convert_seconds"] * 4000.0, 1)
-            report["estimated_duration_method"] = "measured read/convert rate x4 import overhead"
+            report["estimated_duration_method"] = (
+                "measured read/convert rate x4 import overhead"
+            )
             report["validation_plan"] = VALIDATION_PLAN
             runtime_plan = asyncio.run(_plan_runtime_tables(reader))
             report["runtime_tables"] = runtime_plan
@@ -274,8 +382,10 @@ def main(argv: list[str] | None = None, *, store_factory: Callable[..., Any] | N
             asyncio.run(_run_import(args, reader, store, report))
 
             if args.validate:
+
                 async def _verify() -> dict[str, Any]:
                     return await reconcile(reader, store, sample_size=args.sample_size)
+
                 vres = asyncio.run(_verify())
                 report["verification"] = vres.as_dict()
                 report["checksum_match"] = vres.checksum_match
@@ -287,9 +397,11 @@ def main(argv: list[str] | None = None, *, store_factory: Callable[..., Any] | N
                 else 0
             )
             if report["failed_total"] == 0 and report["status"] == "ok":
-                if args.validate and (report["checksum_match"] is not True
-                                      or report["verification"]["chain_broken"] > 0
-                                      or not _runtime_checksums_ok(report)):
+                if args.validate and (
+                    report["checksum_match"] is not True
+                    or report["verification"]["chain_broken"] > 0
+                    or not _runtime_checksums_ok(report)
+                ):
                     report["status"] = "validation-failed"
                     exit_code = 1
                 else:
@@ -299,7 +411,7 @@ def main(argv: list[str] | None = None, *, store_factory: Callable[..., Any] | N
                 report["status"] = "completed-with-failures"
                 exit_code = 1
     except Exception as exc:  # fatal pre-condition / runtime error
-        report["error"] = "%s: %s" % (type(exc).__name__, exc)
+        report["error"] = f"{type(exc).__name__}: {exc}"
         report["status"] = "error"
         exit_code = 2
     finally:
@@ -370,8 +482,11 @@ async def _run_runtime_import(
                 "precheck": int(pre.get("dangling", 0)),
                 "postcheck": int(
                     next(
-                        (item.get("dangling", 0) for item in result.relations_postcheck
-                         if item.get("name") == pre["name"]),
+                        (
+                            item.get("dangling", 0)
+                            for item in result.relations_postcheck
+                            if item.get("name") == pre["name"]
+                        ),
                         0,
                     )
                 ),
@@ -381,9 +496,7 @@ async def _run_runtime_import(
     }
     report["fts_rebuild"] = result.fts
     migrated = {
-        item.table
-        for item in result.tables
-        if item.status != "absent-in-source"
+        item.table for item in result.tables if item.status != "absent-in-source"
     }
     _mark_migrated_tables(report, migrated)
     return [error for item in result.tables for error in item.errors]
@@ -412,14 +525,23 @@ def _runtime_checksums_ok(report: dict[str, Any]) -> bool:
     return True
 
 
-async def _run_import(args: argparse.Namespace, reader: LegacyDatabaseReader,                      store: Any, report: dict[str, Any]) -> None:
+async def _run_import(
+    args: argparse.Namespace,
+    reader: LegacyDatabaseReader,
+    store: Any,
+    report: dict[str, Any],
+) -> None:
     await store.initialize()
     await store.migrate()
 
-    failures_path = args.failures or (args.report + ".failures.jsonl" if args.report else None)
+    failures_path = args.failures or (
+        args.report + ".failures.jsonl" if args.report else None
+    )
 
     if args.staging:
-        manifest = export_staging(reader, args.staging, batch_size=max(args.batch_size, 1))
+        manifest = export_staging(
+            reader, args.staging, batch_size=max(args.batch_size, 1)
+        )
         report["staging"] = {
             "path": str(args.staging),
             "rows": manifest.rows,
@@ -434,7 +556,9 @@ async def _run_import(args: argparse.Namespace, reader: LegacyDatabaseReader,   
         report["failed"] += 0  # counted on stats; streaming hook reserved
 
     importer = DocumentsImporter(store, batch_size=args.batch_size)
-    stats = await importer.run(rows, resume=args.resume, source_count=reader.count_documents())
+    stats = await importer.run(
+        rows, resume=args.resume, source_count=reader.count_documents()
+    )
 
     report["source_rows"] = stats.source_rows
     report["migrated"] = stats.migrated

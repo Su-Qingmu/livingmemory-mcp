@@ -14,14 +14,14 @@ Import rules exercised:
 * superseded_by doc-id references resolve to the new memory ids;
 * staging checksum must match.
 """
+
 from __future__ import annotations
 
 import json
+from contextlib import closing
 from dataclasses import dataclass
 
 import pytest
-
-from contextlib import closing
 
 from livingmemory.ports import DocumentQuery, MemoryDoc
 from livingmemory.ports.errors import InvalidRequestError
@@ -118,7 +118,16 @@ async def reconcile_import(rows, store, *, expected_checksum=None):
         digest = __import__("hashlib").sha256()
         for row in rows:
             line = json.dumps(
-                {k: row[k] for k in ("doc_id", "text", "created_at", "updated_at", "metadata_raw")},
+                {
+                    k: row[k]
+                    for k in (
+                        "doc_id",
+                        "text",
+                        "created_at",
+                        "updated_at",
+                        "metadata_raw",
+                    )
+                },
                 ensure_ascii=False,
             )
             digest.update(line.encode("utf-8"))
@@ -154,7 +163,9 @@ async def reconcile_import(rows, store, *, expected_checksum=None):
             if stored is not None and stored.superseded_by != doc_id_to_memory_id[ref]:
                 from dataclasses import replace
 
-                await store.upsert(replace(stored, superseded_by=doc_id_to_memory_id[ref]))
+                await store.upsert(
+                    replace(stored, superseded_by=doc_id_to_memory_id[ref])
+                )
 
     # pass 3: reconcile the store against the source rows
     mismatches = []
@@ -209,6 +220,7 @@ async def test_full_dataset_imports_clean_with_expected_categories(tmp_path):
     assert report.uninferrable_temporal == ("doc-010",)  # superseded w/o superseded_at
     assert report.superseded_rows == 2  # doc-004 and doc-010
 
+
 async def test_broken_metadata_preserved_never_crashes_import(tmp_path):
     from tests_new.contract.fakes_store import FakeDocumentStore
 
@@ -219,6 +231,7 @@ async def test_broken_metadata_preserved_never_crashes_import(tmp_path):
     assert row is not None  # imported despite the broken metadata
     assert row.metadata["_legacy_raw"] == '{"importance": 0.4, BROKEN'
 
+
 async def test_null_metadata_row_imported_as_empty_metadata(tmp_path):
     from tests_new.contract.fakes_store import FakeDocumentStore
 
@@ -227,6 +240,7 @@ async def test_null_metadata_row_imported_as_empty_metadata(tmp_path):
     await _reconcile_default_dataset(store, tmp_path)
     row = await store.get_by_doc_id("doc-009")
     assert row is not None and row.metadata == {}
+
 
 async def test_superseded_chain_reference_resolves_to_new_id(tmp_path):
     from tests_new.contract.fakes_store import FakeDocumentStore
@@ -240,6 +254,7 @@ async def test_superseded_chain_reference_resolves_to_new_id(tmp_path):
     assert old.superseded_by == new.memory_id  # doc-id reference -> memory id
     assert old.tx_to == old.superseded_at is not None  # §9 dual-temporal mirror
 
+
 async def test_checksum_mismatch_is_reported_not_raised(tmp_path):
     from tests_new.contract.fakes_store import FakeDocumentStore
 
@@ -251,6 +266,7 @@ async def test_checksum_mismatch_is_reported_not_raised(tmp_path):
     report = await reconcile_import(rows, store, expected_checksum="deadbeef")
     assert report.checksum_ok is False
     assert report.is_clean() is False
+
 
 async def test_dual_temporal_columns_populated_when_inferable(tmp_path):
     from tests_new.contract.fakes_store import FakeDocumentStore
@@ -264,6 +280,7 @@ async def test_dual_temporal_columns_populated_when_inferable(tmp_path):
     superseded = await store.get_by_doc_id("doc-004")
     assert superseded.tx_from == superseded.created_at
     assert superseded.tx_to is not None
+
 
 # ---------------------------------------------------------------------------
 # real-adapter variant (auto-activates when W1-core lands)
@@ -292,6 +309,7 @@ async def test_reconciliation_against_real_storage_adapter(tmp_path):
     finally:
         await store.close()
 
+
 # ---------------------------------------------------------------------------
 # M1.5 batch (ADR-023): full-table migration reconciliation
 # ---------------------------------------------------------------------------
@@ -318,7 +336,7 @@ def _require_migration_capability(target):
     missing = missing_migration_capabilities(target)
     if missing:
         pytest.skip(
-            MIGRATION_CAPABILITY_REASON + " (missing: %s)" % ", ".join(missing)
+            MIGRATION_CAPABILITY_REASON + " (missing: {})".format(", ".join(missing))
         )
 
 
@@ -342,7 +360,9 @@ def test_runtime_fixture_covers_every_portable_legacy_table():
 
 def test_runtime_fixture_row_counts_match_constants(legacy_full_db):
     with closing(open_readonly(legacy_full_db)) as conn:
-        counts = {name: table_row_count(conn, name) for name in LEGACY_RUNTIME_TABLE_ORDER}
+        counts = {
+            name: table_row_count(conn, name) for name in LEGACY_RUNTIME_TABLE_ORDER
+        }
     assert counts == EXPECTED_TABLE_ROW_COUNTS
     assert sum(counts.values()) == EXPECTED_TOTAL_RUNTIME_ROWS
 
@@ -391,12 +411,17 @@ async def test_migration_reconciliation_all_tables_counts_and_checksums(
     try:
         await store.migrate()
         _require_migration_capability(store)
-        report, imported = await _prepare_full_migration(store, legacy_full_db, tmp_path)
+        report, imported = await _prepare_full_migration(
+            store, legacy_full_db, tmp_path
+        )
         assert report.imported == 13
         assert imported == EXPECTED_TABLE_ROW_COUNTS
     finally:
         await store.close()
-    with closing(open_readonly(legacy_full_db)) as src, closing(open_readonly(target_path)) as dst:
+    with (
+        closing(open_readonly(legacy_full_db)) as src,
+        closing(open_readonly(target_path)) as dst,
+    ):
         assert table_row_count(dst, "documents") == table_row_count(src, "documents")
         for name in LEGACY_RUNTIME_TABLE_ORDER:
             columns = LEGACY_RUNTIME_DATASET.table(name).columns
@@ -430,7 +455,9 @@ async def test_migration_reconciliation_relational_integrity_counts(
     assert frozen == {key: EXPECTED_DANGLING[key] for key in FROZEN_RELATION_KEYS}
 
 
-async def test_migration_reconciliation_fts_rebuild_row_counts(tmp_path, legacy_full_db):
+async def test_migration_reconciliation_fts_rebuild_row_counts(
+    tmp_path, legacy_full_db
+):
     """Rebuilt FTS indexes carry exactly one row per base-table row."""
     cls = _real_store_class()
     _require_migration_capability(cls)
@@ -442,7 +469,9 @@ async def test_migration_reconciliation_fts_rebuild_row_counts(tmp_path, legacy_
         _require_migration_capability(store)
         await _prepare_full_migration(store, legacy_full_db, tmp_path)
         atoms_indexed = await store.rebuild_fts_table("memory_atoms_fts")
-        entries_indexed = await store.rebuild_fts_table("livingmemory_graph_entries_fts")
+        entries_indexed = await store.rebuild_fts_table(
+            "livingmemory_graph_entries_fts"
+        )
         # re-running must not duplicate rows (ports-contract §11)
         await store.rebuild_fts_table("memory_atoms_fts")
         await store.rebuild_fts_table("livingmemory_graph_entries_fts")
@@ -451,9 +480,18 @@ async def test_migration_reconciliation_fts_rebuild_row_counts(tmp_path, legacy_
     assert atoms_indexed == EXPECTED_TABLE_ROW_COUNTS["memory_atoms"]
     assert entries_indexed == EXPECTED_TABLE_ROW_COUNTS["graph_entries"]
     with closing(open_readonly(target_path)) as conn:
-        assert table_row_count(conn, "memory_atoms") == EXPECTED_TABLE_ROW_COUNTS["memory_atoms"]
-        assert table_row_count(conn, "graph_entries") == EXPECTED_TABLE_ROW_COUNTS["graph_entries"]
-        assert fts_row_count(conn, "memory_atoms_fts") == EXPECTED_TABLE_ROW_COUNTS["memory_atoms"]
+        assert (
+            table_row_count(conn, "memory_atoms")
+            == EXPECTED_TABLE_ROW_COUNTS["memory_atoms"]
+        )
+        assert (
+            table_row_count(conn, "graph_entries")
+            == EXPECTED_TABLE_ROW_COUNTS["graph_entries"]
+        )
+        assert (
+            fts_row_count(conn, "memory_atoms_fts")
+            == EXPECTED_TABLE_ROW_COUNTS["memory_atoms"]
+        )
         assert (
             fts_row_count(conn, "livingmemory_graph_entries_fts")
             == EXPECTED_TABLE_ROW_COUNTS["graph_entries"]

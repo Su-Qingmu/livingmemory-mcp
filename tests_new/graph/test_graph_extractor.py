@@ -1,4 +1,5 @@
 """W2b2: the graph extractor is a line-by-line port of the upstream one."""
+
 from __future__ import annotations
 
 import pytest

@@ -7,19 +7,13 @@ a legacy-shaped documents table.
 These tests live under tests_new/storage/ on purpose: tests_new/fixtures/ and
 tests_new/parity/ belong to the parallel W3-ext worker.
 """
+
 from __future__ import annotations
 
 import json
 import re
 import sqlite3
-import sys
 from pathlib import Path
-
-import pytest
-
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
-if str(_PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(_PROJECT_ROOT))
 
 from livingmemory.migrations.cli import main
 from livingmemory.migrations.legacy_reader import file_sha256
@@ -32,6 +26,8 @@ from livingmemory.storage.schema import (
     MEMORY_SOURCE_SCHEMA_STATEMENTS,
     PROFILE_SCHEMA_STATEMENTS,
 )
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 LEGACY_DOCUMENTS_DDL = """
 CREATE TABLE documents (
@@ -76,16 +72,50 @@ def build_legacy_db(path: Path, *, dangling: bool = False) -> Path:
             "INSERT INTO documents (id, doc_id, text, metadata, created_at, updated_at)"
             " VALUES (?,?,?,?,?,?)",
             [
-                (10, "doc-001", "用户喜欢喝茶", "{}", "2026-01-01 10:00:00", "2026-01-01 10:00:00"),
-                (20, "doc-002", "Bob works on LM-MCP", "{}", "2026-01-01 11:00:00", "2026-01-01 11:00:00"),
+                (
+                    10,
+                    "doc-001",
+                    "用户喜欢喝茶",
+                    "{}",
+                    "2026-01-01 10:00:00",
+                    "2026-01-01 10:00:00",
+                ),
+                (
+                    20,
+                    "doc-002",
+                    "Bob works on LM-MCP",
+                    "{}",
+                    "2026-01-01 11:00:00",
+                    "2026-01-01 11:00:00",
+                ),
             ],
         )
         conn.executemany(
-            "INSERT INTO memory_atoms (%s) VALUES (%s)"
-            % (ATOM_COLUMNS, ",".join("?" * 19)),
+            "INSERT INTO memory_atoms ({}) VALUES ({})".format(
+                ATOM_COLUMNS, ",".join("?" * 19)
+            ),
             [
-                (1, 10, "fact", "用户喜欢喝茶", "[]", 0.5, 0.7, 100.0, 200.0,
-                 None, None, 30.0, 300.0, "active", 0, "exponential", None, None, "{}"),
+                (
+                    1,
+                    10,
+                    "fact",
+                    "用户喜欢喝茶",
+                    "[]",
+                    0.5,
+                    0.7,
+                    100.0,
+                    200.0,
+                    None,
+                    None,
+                    30.0,
+                    300.0,
+                    "active",
+                    0,
+                    "exponential",
+                    None,
+                    None,
+                    "{}",
+                ),
             ],
         )
         conn.executemany(
@@ -93,22 +123,56 @@ def build_legacy_db(path: Path, *, dangling: bool = False) -> Path:
             " metadata, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
             [
                 (1, "k1", "person", "Alice", "Alice", "{}", "2026-01-01", "2026-01-01"),
-                (2, "k2", "project", "LM-MCP", "LM-MCP", "{}", "2026-01-01", "2026-01-01"),
+                (
+                    2,
+                    "k2",
+                    "project",
+                    "LM-MCP",
+                    "LM-MCP",
+                    "{}",
+                    "2026-01-01",
+                    "2026-01-01",
+                ),
             ],
         )
         conn.execute(
             "INSERT INTO graph_edges (id, edge_key, source_node_id, target_node_id,"
             " relation_type, source_memory_id, weight, confidence, status, metadata,"
             " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-            (1, "e1", 1, 2, "works_on", 10, 1.0, 0.8, "active", "{}",
-             "2026-01-01", "2026-01-01"),
+            (
+                1,
+                "e1",
+                1,
+                2,
+                "works_on",
+                10,
+                1.0,
+                0.8,
+                "active",
+                "{}",
+                "2026-01-01",
+                "2026-01-01",
+            ),
         )
         conn.execute(
             "INSERT INTO graph_entries (id, entry_key, source_memory_id, session_id,"
             " persona_id, entry_type, relation_type, content, metadata, edge_id,"
             " vector_doc_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (1, "en1", 10, "s1", None, "fact", None, "用户喜欢喝茶", "{}", 1, None,
-             "2026-01-01", "2026-01-01"),
+            (
+                1,
+                "en1",
+                10,
+                "s1",
+                None,
+                "fact",
+                None,
+                "用户喜欢喝茶",
+                "{}",
+                1,
+                None,
+                "2026-01-01",
+                "2026-01-01",
+            ),
         )
         conn.executemany(
             "INSERT INTO graph_entry_nodes (entry_id, node_id) VALUES (?,?)",
@@ -144,7 +208,20 @@ def build_legacy_db(path: Path, *, dangling: bool = False) -> Path:
             "INSERT INTO external_api_keys (id, name, key_prefix, key_hash, scopes,"
             " allowed_personas, allowed_scopes, rate_limit_per_min, write_limit_per_min,"
             " created_at, last_used_at, revoked_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-            (1, "key-1", "abc", "hash-1", '["read"]', None, None, 60, 20, 1.0, None, None),
+            (
+                1,
+                "key-1",
+                "abc",
+                "hash-1",
+                '["read"]',
+                None,
+                None,
+                60,
+                20,
+                1.0,
+                None,
+                None,
+            ),
         )
         conn.execute(
             "INSERT INTO external_api_idempotency (idempotency_key, memory_id, created_at)"
@@ -161,7 +238,9 @@ def build_legacy_db(path: Path, *, dangling: bool = False) -> Path:
             " version INTEGER NOT NULL, description TEXT, migrated_at TEXT NOT NULL,"
             " migration_duration_seconds REAL)"
         )
-        conn.execute("INSERT INTO db_version (version, migrated_at) VALUES (1, '2026-01-01')")
+        conn.execute(
+            "INSERT INTO db_version (version, migrated_at) VALUES (1, '2026-01-01')"
+        )
         conn.execute(
             "CREATE TABLE migration_status (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)"
         )
@@ -169,17 +248,50 @@ def build_legacy_db(path: Path, *, dangling: bool = False) -> Path:
 
         if dangling:
             conn.execute(
-                "INSERT INTO memory_atoms (%s) VALUES (%s)"
-                % (ATOM_COLUMNS, ",".join("?" * 19)),
-                (2, 999, "fact", "这条原子指向不存在的文档", "[]", 0.5, 0.7, 100.0, 200.0,
-                 None, None, 30.0, 300.0, "active", 0, "exponential", None, None, "{}"),
+                "INSERT INTO memory_atoms ({}) VALUES ({})".format(
+                    ATOM_COLUMNS, ",".join("?" * 19)
+                ),
+                (
+                    2,
+                    999,
+                    "fact",
+                    "这条原子指向不存在的文档",
+                    "[]",
+                    0.5,
+                    0.7,
+                    100.0,
+                    200.0,
+                    None,
+                    None,
+                    30.0,
+                    300.0,
+                    "active",
+                    0,
+                    "exponential",
+                    None,
+                    None,
+                    "{}",
+                ),
             )
             conn.execute(
                 "INSERT INTO graph_entries (id, entry_key, source_memory_id, session_id,"
                 " persona_id, entry_type, relation_type, content, metadata, edge_id,"
                 " vector_doc_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (2, "en2", 10, "s1", None, "fact", None, "悬空的边引用", "{}", 99, None,
-                 "2026-01-01", "2026-01-01"),
+                (
+                    2,
+                    "en2",
+                    10,
+                    "s1",
+                    None,
+                    "fact",
+                    None,
+                    "悬空的边引用",
+                    "{}",
+                    99,
+                    None,
+                    "2026-01-01",
+                    "2026-01-01",
+                ),
             )
             conn.executemany(
                 "INSERT INTO graph_entry_nodes (entry_id, node_id) VALUES (?,?)",
@@ -188,7 +300,18 @@ def build_legacy_db(path: Path, *, dangling: bool = False) -> Path:
             conn.execute(
                 "INSERT INTO messages (id, session_id, role, content, sender_id, sender_name,"
                 " group_id, platform, timestamp, metadata) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (2, "missing-session", "user", "orphan", "u2", None, None, "test", 200.0, "{}"),
+                (
+                    2,
+                    "missing-session",
+                    "user",
+                    "orphan",
+                    "u2",
+                    None,
+                    None,
+                    "test",
+                    200.0,
+                    "{}",
+                ),
             )
         conn.commit()
     finally:
@@ -206,8 +329,7 @@ def _tables(report: dict) -> dict:
 
 def _relations(report: dict, phase: str) -> dict:
     return {
-        item["name"]: item
-        for item in report["relationship_integrity"].get(phase, [])
+        item["name"]: item for item in report["relationship_integrity"].get(phase, [])
     }
 
 
@@ -241,10 +363,17 @@ def test_full_run_migrates_every_runtime_table(tmp_path):
     legacy = build_legacy_db(tmp_path / "legacy.db")
     target = tmp_path / "new.db"
     report_path = tmp_path / "report.json"
-    code = main([
-        "--source", str(legacy), "--target", str(target),
-        "--validate", "--report", str(report_path),
-    ])
+    code = main(
+        [
+            "--source",
+            str(legacy),
+            "--target",
+            str(target),
+            "--validate",
+            "--report",
+            str(report_path),
+        ]
+    )
     assert code == 0
 
     rep = _report(report_path)
@@ -290,13 +419,23 @@ def test_document_references_are_remapped_into_the_new_id_space(tmp_path):
     conn = sqlite3.connect(str(target))
     try:
         # legacy document ids were 10 / 20, the new ones are 1 / 2
-        doc_ids = [row[0] for row in conn.execute("SELECT id FROM documents ORDER BY id")]
+        doc_ids = [
+            row[0] for row in conn.execute("SELECT id FROM documents ORDER BY id")
+        ]
         assert doc_ids == [1, 2]
-        assert conn.execute("SELECT parent_memory_id FROM memory_atoms").fetchall() == [(1,)]
+        assert conn.execute("SELECT parent_memory_id FROM memory_atoms").fetchall() == [
+            (1,)
+        ]
         assert conn.execute("SELECT memory_id FROM memory_sources").fetchall() == [(1,)]
-        assert conn.execute("SELECT source_memory_id FROM graph_edges").fetchall() == [(1,)]
-        assert conn.execute("SELECT source_memory_id FROM graph_entries").fetchall() == [(1,)]
-        assert conn.execute("SELECT memory_id FROM external_api_idempotency").fetchall() == [(1,)]
+        assert conn.execute("SELECT source_memory_id FROM graph_edges").fetchall() == [
+            (1,)
+        ]
+        assert conn.execute(
+            "SELECT source_memory_id FROM graph_entries"
+        ).fetchall() == [(1,)]
+        assert conn.execute(
+            "SELECT memory_id FROM external_api_idempotency"
+        ).fetchall() == [(1,)]
         # the FTS format marker follows the standalone tokenization
         assert conn.execute(
             "SELECT value FROM atom_store_fts_state WHERE key = 'fts_format'"
@@ -318,9 +457,16 @@ def test_dangling_references_are_counted_and_rows_reported(tmp_path):
     legacy = build_legacy_db(tmp_path / "legacy.db", dangling=True)
     target = tmp_path / "new.db"
     report_path = tmp_path / "report.json"
-    code = main([
-        "--source", str(legacy), "--target", str(target), "--report", str(report_path),
-    ])
+    code = main(
+        [
+            "--source",
+            str(legacy),
+            "--target",
+            str(target),
+            "--report",
+            str(report_path),
+        ]
+    )
     # a dangling reference must never make the import reject a row
     assert code == 0
 
@@ -358,16 +504,33 @@ def test_resume_is_idempotent(tmp_path):
     legacy = build_legacy_db(tmp_path / "legacy.db")
     target = tmp_path / "new.db"
     report_path = tmp_path / "report.json"
-    assert main([
-        "--source", str(legacy), "--target", str(target), "--resume",
-        "--report", str(report_path),
-    ]) == 0
+    assert (
+        main(
+            [
+                "--source",
+                str(legacy),
+                "--target",
+                str(target),
+                "--resume",
+                "--report",
+                str(report_path),
+            ]
+        )
+        == 0
+    )
 
     second = tmp_path / "report2.json"
-    code = main([
-        "--source", str(legacy), "--target", str(target), "--resume",
-        "--report", str(second),
-    ])
+    code = main(
+        [
+            "--source",
+            str(legacy),
+            "--target",
+            str(target),
+            "--resume",
+            "--report",
+            str(second),
+        ]
+    )
     assert code == 0
     rep = _report(second)
     tables = _tables(rep)
@@ -387,10 +550,19 @@ def test_resume_is_idempotent(tmp_path):
 def test_report_states_the_explicitly_excluded_scope(tmp_path):
     legacy = build_legacy_db(tmp_path / "legacy.db")
     report_path = tmp_path / "report.json"
-    assert main([
-        "--source", str(legacy), "--target", str(tmp_path / "new.db"),
-        "--report", str(report_path),
-    ]) == 0
+    assert (
+        main(
+            [
+                "--source",
+                str(legacy),
+                "--target",
+                str(tmp_path / "new.db"),
+                "--report",
+                str(report_path),
+            ]
+        )
+        == 0
+    )
     rep = _report(report_path)
     notes = " ".join(rep["scope_notes"])
     assert "external_api_keys" in notes
@@ -417,5 +589,5 @@ def test_migration_tool_writes_no_sql_for_the_portable_tables():
         text = path.read_text(encoding="utf-8")
         for match in pattern.finditer(text):
             if match.group(2).lower() in PORTABLE_LEGACY_TABLES:
-                offenders.append("%s: %s" % (path.name, match.group(0)))
+                offenders.append(f"{path.name}: {match.group(0)}")
     assert offenders == []

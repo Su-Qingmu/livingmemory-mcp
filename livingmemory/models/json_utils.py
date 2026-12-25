@@ -2,6 +2,7 @@
 
 Port of upstream ``core/utils/json_utils.py`` (W2b1).
 """
+
 from __future__ import annotations
 
 import json

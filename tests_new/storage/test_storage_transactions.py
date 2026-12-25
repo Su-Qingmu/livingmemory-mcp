@@ -1,4 +1,5 @@
 """Transaction semantics: commit, rollback, nesting, concurrency, handles."""
+
 from __future__ import annotations
 
 import asyncio
@@ -92,8 +93,12 @@ async def test_committed_handle_reuse_raises(store, doc_factory):
 
 
 async def test_foreign_store_handle_raises(tmp_path, text_processor, doc_factory):
-    other = create_document_store(str(tmp_path / "other.db"), text_processor=text_processor)
-    store2 = create_document_store(str(tmp_path / "store2.db"), text_processor=text_processor)
+    other = create_document_store(
+        str(tmp_path / "other.db"), text_processor=text_processor
+    )
+    store2 = create_document_store(
+        str(tmp_path / "store2.db"), text_processor=text_processor
+    )
     await other.initialize()
     await other.migrate()
     await store2.initialize()
@@ -115,9 +120,7 @@ async def test_arbitrary_object_as_tx_raises(store, doc_factory):
 
 
 async def test_concurrent_writes_serialize(store, doc_factory):
-    results = await asyncio.gather(
-        *(store.upsert(doc_factory(i)) for i in range(10))
-    )
+    results = await asyncio.gather(*(store.upsert(doc_factory(i)) for i in range(10)))
     assert sorted(results) == sorted(set(results))
     assert await store.count() == 10
 

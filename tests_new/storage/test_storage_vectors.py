@@ -1,4 +1,5 @@
 """The six vector generation methods (ADR-017 amendment A1)."""
+
 from __future__ import annotations
 
 import time
@@ -12,16 +13,16 @@ pytestmark = pytest.mark.asyncio
 
 
 def meta(seq, *, state="building", fingerprint=None, **overrides):
-    params = dict(
-        embedding_model="text-embedding-test",
-        dimension=8,
-        version="faiss-v1",
-        fingerprint=fingerprint or f"fp-{seq}",
-        generation=0,
-        created_at=time.time(),
-        state=state,
-        count=0,
-    )
+    params = {
+        "embedding_model": "text-embedding-test",
+        "dimension": 8,
+        "version": "faiss-v1",
+        "fingerprint": fingerprint or f"fp-{seq}",
+        "generation": 0,
+        "created_at": time.time(),
+        "state": state,
+        "count": 0,
+    }
     params.update(overrides)
     return IndexMetadata(**params)
 
@@ -140,7 +141,9 @@ async def test_delete_rules(store):
     with pytest.raises(ConflictError):
         await store.delete_vector_generation(active)
 
-    await store.activate_vector_generation(building)  # building->active, active->retired
+    await store.activate_vector_generation(
+        building
+    )  # building->active, active->retired
     failed = await store.create_vector_generation(meta(15))
     await store.update_vector_generation(failed, state="failed")
     assert await store.delete_vector_generation(failed) is True

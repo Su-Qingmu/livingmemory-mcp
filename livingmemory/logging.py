@@ -6,6 +6,7 @@ The shim exposes the call surface the upstream modules use (debug / info /
 warning / error / exception) and accepts the `exc_info=True` keyword that
 upstream passes to `logger.error`.
 """
+
 from __future__ import annotations
 
 import logging

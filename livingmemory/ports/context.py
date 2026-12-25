@@ -9,10 +9,12 @@ are treated as intent and MUST be checked against the grants carried here.
 Implementations MUST enforce via `ctx.check_read(space_id)` /
 `ctx.check_write(space_id)`; that keeps the 403 rule in one place.
 """
+
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import Iterable, Literal, Protocol, Sequence, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 
 from .errors import PermissionDeniedError, PortError
 
@@ -106,8 +108,7 @@ class TxHandle(Protocol):
     """
 
     @property
-    def active(self) -> bool:
-        ...
+    def active(self) -> bool: ...
 
 
 SpaceNeed = Literal["read", "write"]

@@ -1,0 +1,83 @@
+name: Standalone
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: standalone-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  standalone:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.12 = M1 验收基线（ADR-013/021）；3.14 = 前瞻验证（本机实测版本）。
+        python-version: ["3.12", "3.14"]
+
+    steps:
+      - name: Checkout LivingMemory
+        uses: actions/checkout@v5
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      # dashboard 资产构建（Node 24）：沿用上游 .github/workflows/test.yml 的
+      # setup-node@v6 + node-version "24" 写法。仓库脚本名为 build:dashboard
+      # （无 npm run build；等价于上游 frontend job 的 node scripts/build_dashboard.mjs）。
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -r requirements-dev.txt
+          python -m pip install coverage
+          # 向量路门禁需要 faiss 运行时（本地实测 faiss-cpu 1.16.1）；
+          # 缺失时 23 条向量用例以 CapabilityUnavailableError 失败而非 skip。
+          python -m pip install "faiss-cpu==1.16.1"
+          python -m pip install -r requirements-mcp.txt
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build dashboard assets (Node 24)
+        run: npm run build:dashboard
+
+      # 门禁 1（结构）：八端口结构不变量自检（ports-contract.md §8）。
+      - name: Ports structural selftest
+        run: python -m livingmemory.ports.selftest
+
+      # 独立服务测试树（eval 默认排除，与上游口径一致）。覆盖率必须用专属 rc：
+      # 根 .coveragerc 是插件门禁（omit livingmemory/*），复用会得到空数据。
+      - name: Run standalone test suite with coverage (livingmemory/** only)
+        run: |
+          python -m coverage run --rcfile=tests_new/coveragerc-standalone.ini -m pytest -q -c tests_new/pytest.ini tests_new
+          python -m coverage report --rcfile=tests_new/coveragerc-standalone.ini
+
+      # 覆盖率门槛 80。负责人 2026-12-19 决策（ADR-024）：维持 80，
+      # 与上游 84 的统一推迟到 W2 完成后评估。M1.5 集成后实测 81%。
+      - name: Check coverage threshold (80, owner decision ADR-024 keep 80)
+        run: python -m coverage report --rcfile=tests_new/coveragerc-standalone.ini
+
+      # 离线召回质量门禁（-m eval 显式开启，覆盖 addopts 的 -m "not eval"）。
+      - name: Run offline recall quality evaluation
+        run: python -m pytest -q -m eval -c tests_new/pytest.ini tests_new

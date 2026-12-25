@@ -1,3 +1,57 @@
+> **本仓库是修改版，不是原项目。**
+> LivingMemory MCP 是 [astrbot_plugin_livingmemory](https://github.com/lxfight-s-Astrbot-Plugins/astrbot_plugin_livingmemory)（作者 lxfight，基于 v2.18.1）的修改版，由 Su-Qingmu 移植为独立的通用 MCP 记忆服务，移植工作在 `standalone/mcp-service` 分支，设计与进度见 `docs/standalone/`。
+> 本项目以 [AGPL-3.0](LICENSE) 发布，版权归属见 [NOTICE](NOTICE)。下方为上游插件的原始 README，链接指向原项目文档与发布；原项目的名称、logo 与封面图归原作者所有。
+
+
+## 独立 MCP 记忆服务（standalone/mcp-service）
+
+本分支把 LivingMemory 移植为通用 MCP 记忆服务，不依赖 AstrBot。
+
+### 新手快速开始（简易模式，三步）
+
+```bash
+pip install -r requirements.txt -r requirements-mcp.txt
+python -m livingmemory.mcp_server setup   # 首次向导：选简易模式，一路回车用推荐值
+python -m livingmemory.mcp_server --db /path/to/memory.db
+```
+
+首次运行会自动进入安装向导：**简易模式**（推荐新手，只配数据库路径、传输方式、向量/总结开关）或**极客模式**（全部配置项）。模式后续可改：`config mode geek|simple`、`config show`（标明每项来源）、`config set <项> <值>`，或 Dashboard 的 `/setup`、`/settings` 页。标有重要参数提醒的项（数据库路径、embedding 模型/维度、限流等）改动需二次确认，改错有中文提示，旧配置自动备份 `.bak`。
+
+安装与启动（Python 3.12）：
+
+```bash
+pip install -r requirements.txt -r requirements-mcp.txt
+python -m livingmemory.mcp_server --db /path/to/memory.db
+# HTTP（streamable HTTP + Bearer token + 只读 Dashboard /dashboard）：
+python -m livingmemory.mcp_server admin create-agent --db /path/to/memory.db --agent-id my-agent
+python -m livingmemory.mcp_server admin grant --db /path/to/memory.db --agent-id my-agent --space default --read --write
+python -m livingmemory.mcp_server admin create-token --db /path/to/memory.db --agent-id my-agent
+python -m livingmemory.mcp_server --db /path/to/memory.db --transport http --host 127.0.0.1 --port 8000
+```
+
+环境变量：`LM_DB_PATH` 数据库路径；`LM_TRANSPORT/LM_HOST/LM_PORT` HTTP 入口；`LM_EMBEDDING_*` 可选 embedding provider（不设则 BM25 + 图谱，health 报 vector=disabled）；`LM_SUMMARY_BASE_URL/API_KEY/MODEL` 可选总结模型（不设则摄入排队禁用）；`LM_SUMMARY_DAILY_LIMIT` 每日总结调用上限。部署与 Docker 见 `docs/standalone/deployment.md`。
+
+工具（均带 `namespace` 参数，namespace 间隔离）：
+
+| 工具 | 作用 |
+|---|---|
+| remember | 存一条记忆 |
+| recall | 按查询召回相关记忆 |
+| search | 检索（routes: hybrid/bm25/vector/graph） |
+| forget | 按 id 遗忘 |
+| list | 列最近记忆 |
+| stats | 计数与健康状态 |
+| ingest_conversation | 投喂对话排队抽取（M4） |
+| process_ingestion | 处理摄入队列（总结模型走 LM_SUMMARY_*） |
+
+遗留 AstrBot 图谱数据以别名 namespace `legacy:&lt;umo&gt;` 寻址（ADR-030），与新 namespace 隔离。
+
+多 Agent 记忆互联（beta）：`LM_MULTI_AGENT=1` 开启域（code/chat/shared）+ 敏感级（public/internal/secret）边界，跨域只给摘要投影、secret 不出域，`admin create-agent --role code|chat|admin --template code-pair-chat-isolated` 建号发策略。ZeroTier 三机拓扑与边界说明见 `docs/standalone/multi-agent-beta.md`。
+
+许可证 AGPL-3.0；通过网络提供本服务时须提供源码，源码地址：https://github.com/Su-Qingmu/livingmemory-mcp
+
+---
+
 <p align="center">
   <strong>中文</strong> · <a href="README_en.md">English</a> · <a href="README_ru.md">Русский</a>
 </p>

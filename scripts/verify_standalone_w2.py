@@ -327,7 +327,9 @@ def check_algorithm_fidelity() -> None:
 
     # hybrid weighting: 0.5 * rrf_norm + 0.25 * importance + 0.25 * exp(-0.01 * days)
     hybrid = HybridRetriever(
-        bm25_retriever=cast(Any, None), vector_retriever=cast(Any, None), rrf_fusion=fusion
+        bm25_retriever=cast(Any, None),
+        vector_retriever=cast(Any, None),
+        rrf_fusion=fusion,
     )
     now = 1_700_000_000.0
     from livingmemory.engine.retrieval.rrf_fusion import FusedResult
@@ -458,7 +460,9 @@ def check_atom_write_set() -> None:
             )
             rows = asyncio.run(
                 service.store._fetchall(
-                    cast(Any, service.store._reader), "SELECT COUNT(*) FROM memory_atoms_fts", ()
+                    cast(Any, service.store._reader),
+                    "SELECT COUNT(*) FROM memory_atoms_fts",
+                    (),
                 )
             )
             check(

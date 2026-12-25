@@ -34,8 +34,8 @@ from livingmemory.kernel.text_processor import TextProcessor
 from livingmemory.ports.context import AgentIdentity, RequestContext, SpaceGrant
 from livingmemory.ports.types import MemoryWrite, SearchSpec
 from livingmemory.vector import HashingEmbedder
-from tests_new.parity.corpus import generate_corpus
-from tests_new.parity.metrics import QueryParity, evaluate_parity, recall_at_k
+from .corpus import generate_corpus
+from .metrics import QueryParity, evaluate_parity, recall_at_k
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 SPACE = "space-a"

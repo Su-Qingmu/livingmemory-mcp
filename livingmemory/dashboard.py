@@ -170,8 +170,10 @@ class DashboardApp:
         default_namespace: str = DEFAULT_NAMESPACE,
         mount_path: str = "/dashboard",
         authorize: Callable[[str], bool] | None = None,
+        db_path: str | None = None,
     ) -> None:
         self.service = service
+        self.db_path = db_path
         self.default_namespace = default_namespace
         self.mount_path = "/" + mount_path.strip("/") if mount_path.strip("/") else ""
         # None = trusted-operator mount (any namespace readable).  On a
@@ -447,6 +449,15 @@ class DashboardApp:
                 return self._json(200, await self._memories_payload(params))
             if route == "/api/recall":
                 return self._json(200, await self._recall_payload(params))
+            if route == "/api/cross-audit":
+                # 跨域调取审计（多 Agent beta）：只含元数据，不含内容
+                if not self.db_path:
+                    return self._json(200, {"items": []})
+                from livingmemory.multi_agent import CrossDomainAudit
+
+                limit = _int_param(params, "limit", 100, 1, 500)
+                items = CrossDomainAudit(self.db_path).list_recent(limit)
+                return self._json(200, {"items": items})
         except _Forbidden as exc:
             if route.startswith("/api/") or route == "/health":
                 return self._json(403, {"error": str(exc)})
@@ -519,6 +530,7 @@ def create_dashboard_app(
     default_namespace: str = DEFAULT_NAMESPACE,
     mount_path: str = "/dashboard",
     authorize: Callable[[str], bool] | None = None,
+    db_path: str | None = None,
 ) -> DashboardApp:
     """Build the dashboard ASGI app bound to an initialized service."""
     return DashboardApp(
@@ -526,6 +538,7 @@ def create_dashboard_app(
         default_namespace=default_namespace,
         mount_path=mount_path,
         authorize=authorize,
+        db_path=db_path,
     )
 
 

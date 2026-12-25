@@ -21,7 +21,7 @@ from livingmemory.setup_page import SetupApp
 
 
 def test_simple_wizard_only_essential(tmp_path: Path) -> None:
-    answers = iter(["1", "", "", "", "", "", ""])
+    answers = iter(["1"] + [""] * 10)
     values = run_wizard(
         ask=lambda _: next(answers), confirm=lambda _: True, out=lambda _: None
     )

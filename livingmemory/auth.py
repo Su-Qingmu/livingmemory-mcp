@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS lm_agents (
     agent_id TEXT PRIMARY KEY,
     name TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'active',
+    role TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS lm_spaces (
@@ -141,19 +142,36 @@ class AuthStore:
     def ensure_schema(self) -> None:
         with self._lock, self._connect() as conn:
             conn.executescript(_SCHEMA)
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(lm_agents)")}
+            if "role" not in cols:  # 多 Agent beta：旧库补角色列
+                conn.execute(
+                    "ALTER TABLE lm_agents ADD COLUMN role TEXT NOT NULL DEFAULT ''"
+                )
 
     # -- admin operations --------------------------------------------------
-    def create_agent(self, agent_id: str, name: str = "") -> dict[str, Any]:
+    def create_agent(
+        self, agent_id: str, name: str = "", role: str = ""
+    ) -> dict[str, Any]:
         if not agent_id.strip():
             raise ValueError("agent_id must not be blank")
+        if role not in ("", "code", "chat", "admin"):
+            raise ValueError(f"invalid role {role!r} (code|chat|admin)")
         with self._lock, self._connect() as conn:
             conn.execute(
-                "INSERT INTO lm_agents(agent_id, name, status, created_at)"
-                " VALUES (?, ?, 'active', ?)"
-                " ON CONFLICT(agent_id) DO UPDATE SET name = excluded.name",
-                (agent_id, name, _now_iso()),
+                "INSERT INTO lm_agents(agent_id, name, status, role, created_at)"
+                " VALUES (?, ?, 'active', ?, ?)"
+                " ON CONFLICT(agent_id) DO UPDATE SET name = excluded.name,"
+                " role = excluded.role",
+                (agent_id, name, role, _now_iso()),
             )
-        return {"agent_id": agent_id, "name": name, "status": "active"}
+        return {"agent_id": agent_id, "name": name, "status": "active", "role": role}
+
+    def agent_role(self, agent_id: str) -> str:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT role FROM lm_agents WHERE agent_id = ?", (agent_id,)
+            ).fetchone()
+        return str(row[0]) if row else ""
 
     def disable_agent(self, agent_id: str) -> None:
         with self._lock, self._connect() as conn:
@@ -267,7 +285,7 @@ class AuthStore:
             agents = [
                 dict(r)
                 for r in conn.execute(
-                    "SELECT agent_id, name, status, created_at FROM lm_agents"
+                    "SELECT agent_id, name, status, role, created_at FROM lm_agents"
                     " ORDER BY agent_id"
                 )
             ]

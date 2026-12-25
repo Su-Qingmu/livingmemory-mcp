@@ -46,6 +46,8 @@ python -m livingmemory.mcp_server --db /path/to/memory.db --transport http --hos
 
 遗留 AstrBot 图谱数据以别名 namespace `legacy:&lt;umo&gt;` 寻址（ADR-030），与新 namespace 隔离。
 
+多 Agent 记忆互联（beta）：`LM_MULTI_AGENT=1` 开启域（code/chat/shared）+ 敏感级（public/internal/secret）边界，跨域只给摘要投影、secret 不出域，`admin create-agent --role code|chat|admin --template code-pair-chat-isolated` 建号发策略。ZeroTier 三机拓扑与边界说明见 `docs/standalone/multi-agent-beta.md`。
+
 许可证 AGPL-3.0；通过网络提供本服务时须提供源码，源码地址：https://github.com/Su-Qingmu/livingmemory-mcp
 
 ---

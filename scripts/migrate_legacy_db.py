@@ -6,6 +6,7 @@ Examples:
     python scripts/migrate_legacy_db.py --source data.db --target new.db --validate --report report.json
     python scripts/migrate_legacy_db.py --source data.db --target new.db --resume --validate
 """
+
 from __future__ import annotations
 
 import sys

@@ -7,7 +7,6 @@ import math
 from pathlib import Path
 
 import pytest
-
 from livingmemory.ports.errors import DataIntegrityError
 from livingmemory.vector import HashingEmbedder, OpenAICompatEmbedder
 

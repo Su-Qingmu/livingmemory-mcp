@@ -6,7 +6,6 @@ import time
 from dataclasses import replace
 
 import pytest
-
 from livingmemory.ports.errors import InvalidRequestError
 from livingmemory.ports.types import DocumentQuery
 

@@ -8,6 +8,7 @@ from livingmemory.migrations.documents_importer import DocumentsImporter
 from livingmemory.migrations.legacy_reader import LegacyDatabaseReader
 from livingmemory.migrations.staging import export_staging, iter_staging, load_manifest
 from livingmemory.migrations.verify import reconcile
+
 from tests_new.migration.fakes import FakeDocumentStore
 
 

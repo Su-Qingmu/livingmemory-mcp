@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib
 
 import pytest
-
 from livingmemory.ports import VectorIndex
 from livingmemory.ports.errors import (
     CapabilityUnavailableError,

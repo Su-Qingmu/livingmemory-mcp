@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 import pytest_asyncio
-
 from livingmemory.engine.service import MemoryService
 from livingmemory.kernel.text_processor import TextProcessor
 from livingmemory.ports.context import AgentIdentity, RequestContext, SpaceGrant

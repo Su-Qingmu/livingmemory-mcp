@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-
 from livingmemory.migrations.documents_importer import (
     DocumentsImporter,
     RowConversionError,
@@ -16,6 +15,7 @@ from livingmemory.migrations.legacy_reader import (
     LegacyDatabaseReader,
     LegacyDocumentRow,
 )
+
 from tests_new.migration.fakes import FakeDocumentStore
 
 

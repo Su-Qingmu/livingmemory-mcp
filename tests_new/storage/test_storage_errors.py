@@ -5,7 +5,6 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
-
 from livingmemory.ports.errors import (
     ConflictError,
     DataIntegrityError,

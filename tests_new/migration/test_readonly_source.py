@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from livingmemory.migrations.legacy_reader import LegacyDatabaseReader, file_sha256
+
 from tests_new.migration.test_helpers import run_import_of
 
 

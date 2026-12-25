@@ -5,7 +5,6 @@ from __future__ import annotations
 import time
 
 import pytest
-
 from livingmemory.ports.errors import ConflictError, InvalidRequestError, NotFoundError
 from livingmemory.ports.types import IndexMetadata
 

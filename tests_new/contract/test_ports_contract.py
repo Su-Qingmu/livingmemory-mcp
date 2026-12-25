@@ -14,7 +14,6 @@ from dataclasses import replace
 from typing import Protocol
 
 import pytest
-
 from livingmemory.ports import (
     PORTS,
     AgentIdentityResolver,

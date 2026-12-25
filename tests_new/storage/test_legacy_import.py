@@ -9,7 +9,6 @@ placeholder binding rule.
 from __future__ import annotations
 
 import pytest
-
 from livingmemory.ports.document_store import (
     PORTABLE_FTS_TABLES,
     PORTABLE_LEGACY_TABLES,

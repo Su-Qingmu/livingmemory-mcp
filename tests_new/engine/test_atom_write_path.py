@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from livingmemory.models.memory_atom import AtomType, compute_ttl
 from livingmemory.ports.types import DocumentQuery, MemoryWrite
 

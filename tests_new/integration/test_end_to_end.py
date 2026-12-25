@@ -25,7 +25,6 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-
 from livingmemory.migrations.documents_importer import DocumentsImporter
 from livingmemory.migrations.legacy_reader import LegacyDatabaseReader
 from livingmemory.ports import (
@@ -34,6 +33,7 @@ from livingmemory.ports import (
     MemoryDoc,
     VectorIndex,
 )
+
 from tests_new.fixtures.legacy_db import (
     EXPECTED_DANGLING,
     EXPECTED_TABLE_ROW_COUNTS,

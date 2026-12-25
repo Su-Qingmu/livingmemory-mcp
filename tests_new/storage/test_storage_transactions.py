@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-
 from livingmemory.ports.errors import TransactionBoundaryError
 from livingmemory.storage import create_document_store
 

@@ -22,9 +22,9 @@ from contextlib import closing
 from dataclasses import dataclass
 
 import pytest
-
 from livingmemory.ports import DocumentQuery, MemoryDoc
 from livingmemory.ports.errors import InvalidRequestError
+
 from tests_new.fixtures.legacy_db import (
     DEFAULT_DATASET,
     EXPECTED_DANGLING,

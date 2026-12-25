@@ -5,7 +5,6 @@ from __future__ import annotations
 import time
 
 import pytest
-
 from livingmemory.engine.retrieval.graph_keyword_retriever import (
     GraphKeywordResult,
     GraphKeywordRetriever,

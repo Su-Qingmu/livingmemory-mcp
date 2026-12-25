@@ -8,7 +8,6 @@ from typing import Any
 
 import pytest
 import pytest_asyncio
-
 from livingmemory.ports.errors import ConflictError, InvalidRequestError, NotFoundError
 from livingmemory.ports.types import IndexMetadata
 from livingmemory.vector import FaissVectorIndex, HashingEmbedder

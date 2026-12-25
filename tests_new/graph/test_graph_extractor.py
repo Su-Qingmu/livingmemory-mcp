@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from livingmemory.kernel.entity_resolver import EntityResolver
 from livingmemory.kernel.graph_extractor import GraphExtractor
 from livingmemory.models.memory_atom import AtomType, MemoryAtom

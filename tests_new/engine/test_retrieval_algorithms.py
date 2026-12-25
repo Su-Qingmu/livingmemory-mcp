@@ -11,7 +11,6 @@ import math
 from types import SimpleNamespace
 
 import pytest
-
 from livingmemory.engine.retrieval.bm25_retriever import BM25Result
 from livingmemory.engine.retrieval.hybrid_retriever import (
     HybridRetriever,

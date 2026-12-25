@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from livingmemory.ports.document_store import DocumentStore
 from livingmemory.ports.errors import ClosedError, InvalidRequestError
 from livingmemory.ports.types import DocumentQuery, MemoryDoc

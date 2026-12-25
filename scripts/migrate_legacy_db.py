@@ -17,7 +17,6 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from livingmemory.migrations.cli import build_parser, main  # noqa: E402
 
-
 if __name__ == "__main__":
     argv = sys.argv[1:]
     if not argv:

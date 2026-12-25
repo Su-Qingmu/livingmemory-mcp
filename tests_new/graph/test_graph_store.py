@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from livingmemory.models.graph_models import GraphEdge, GraphEntry, GraphNode
 from livingmemory.ports.types import MemoryDoc
 

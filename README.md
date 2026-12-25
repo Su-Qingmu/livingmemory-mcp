@@ -1,3 +1,7 @@
+> **本仓库是修改版，不是原项目。**
+> LivingMemory MCP 是 [astrbot_plugin_livingmemory](https://github.com/lxfight-s-Astrbot-Plugins/astrbot_plugin_livingmemory)（作者 lxfight，基于 v2.18.1）的修改版，由 Su-Qingmu 移植为独立的通用 MCP 记忆服务，移植工作在 `standalone/mcp-service` 分支，设计与进度见 `docs/standalone/`。
+> 本项目以 [AGPL-3.0](LICENSE) 发布，版权归属见 [NOTICE](NOTICE)。下方为上游插件的原始 README，链接指向原项目文档与发布；原项目的名称、logo 与封面图归原作者所有。
+
 <p align="center">
   <strong>中文</strong> · <a href="README_en.md">English</a> · <a href="README_ru.md">Русский</a>
 </p>

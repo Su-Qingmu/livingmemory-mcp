@@ -54,6 +54,7 @@ jobs:
           # 向量路门禁需要 faiss 运行时（本地实测 faiss-cpu 1.16.1）；
           # 缺失时 23 条向量用例以 CapabilityUnavailableError 失败而非 skip。
           python -m pip install "faiss-cpu==1.16.1"
+          python -m pip install -r requirements-mcp.txt
 
       - name: Install frontend dependencies
         run: npm ci

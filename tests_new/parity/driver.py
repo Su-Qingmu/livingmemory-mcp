@@ -34,6 +34,7 @@ from livingmemory.kernel.text_processor import TextProcessor
 from livingmemory.ports.context import AgentIdentity, RequestContext, SpaceGrant
 from livingmemory.ports.types import MemoryWrite, SearchSpec
 from livingmemory.vector import HashingEmbedder
+
 from .corpus import generate_corpus
 from .metrics import QueryParity, evaluate_parity, recall_at_k
 

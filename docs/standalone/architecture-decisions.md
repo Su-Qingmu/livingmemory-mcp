@@ -240,6 +240,6 @@
 - **端口扩展 A8**：`DocumentStore` 新增 3 个窄方法（八端口清单不变）：`list_document_ids` / `update_graph_entry_vector_doc_ids` / `list_graph_vector_entries`。契约登记见 ports-contract.md §15，签名快照与 fake 同步更新。
 - **Recall@5 同源对拍（ADR-015 兑现）**：`tests_new/parity/` 实现同源驱动——同一批程序化生成文档（400 篇，含 200 篇干扰文档）与 200 条 query（中文 67 / 中英混排 67 / 指代 66，种子固定可复现）同时跑新服务 BM25/Vector/Graph/Hybrid 四路与上游旧路（`core/retrieval/bm25_retriever.py` 在测试进程内驱动，仅 stub `astrbot.api.logger`）。结果：四路与旧路 Recall@5 均为 1.0，宏平均 1.0 ≥ 0.95；top-5 重叠率 0.811。口径如实登记：合成语料、期望命中 = 源文档、hashing embedding（离线确定性），量的是接线与排序回归，不是真实 embedding 模型的语义质量；指代 query 带区分性内容词，不量指代消解。非门禁参考 Recall@1：BM25 0.995 / Vector 0.95 / Graph 0.685 / Hybrid 0.98 / 旧路 BM25 0.995——图谱路 top-1 排序明显弱于其余路，Recall@5 不受影响，定位在图谱融合排序（关键词+向量 RRF 后权重），本批不调参，登记为后续观察项。
 
-### ADR-030 遗留图谱 space 别名 legacy:<umo>（2026-12-25，Issue #4）
+### ADR-030 遗留图谱 space 别名 legacy:&lt;umo&gt;（2026-12-25，Issue #4）
 
-选定路径 3（space 别名/兼容表），不改写迁移历史数据：`graph_entries.session_id` 中遗留的 AstrBot UMO 以别名 space `legacy:<umo>` 寻址。实现点在 `livingmemory/storage/graph_store.py::_scope_clause`：仅当目标列为 `session_id` 时剥离 `legacy:` 前缀再与物理列比较；真实 space_id 不含该前缀语义，遗留数据与新 space 默认隔离，只有显式请求别名才可见。文档/atom 迁移数据不受影响（其 space 已在迁移时映射）。验收：tests_new/integration/test_mcp_server.py::test_legacy_alias_addresses_umo_graph_entries。
+选定路径 3（space 别名/兼容表），不改写迁移历史数据：`graph_entries.session_id` 中遗留的 AstrBot UMO 以别名 space `legacy:&lt;umo&gt;` 寻址。实现点在 `livingmemory/storage/graph_store.py::_scope_clause`：仅当目标列为 `session_id` 时剥离 `legacy:` 前缀再与物理列比较；真实 space_id 不含该前缀语义，遗留数据与新 space 默认隔离，只有显式请求别名才可见。文档/atom 迁移数据不受影响（其 space 已在迁移时映射）。验收：tests_new/integration/test_mcp_server.py::test_legacy_alias_addresses_umo_graph_entries。

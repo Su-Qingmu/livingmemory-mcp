@@ -16,7 +16,6 @@ import json
 import urllib.error
 
 import pytest
-
 from livingmemory.engine.retrieval.graph_vector_retriever import (
     GraphVectorRetriever,
 )

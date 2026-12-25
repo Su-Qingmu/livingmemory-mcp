@@ -27,7 +27,7 @@ python -m livingmemory.mcp_server --db /path/to/memory.db
 | list | 列最近记忆 |
 | stats | 计数与健康状态 |
 
-遗留 AstrBot 图谱数据以别名 namespace `legacy:<umo>` 寻址（ADR-030），与新 namespace 隔离。
+遗留 AstrBot 图谱数据以别名 namespace `legacy:&lt;umo&gt;` 寻址（ADR-030），与新 namespace 隔离。
 
 许可证 AGPL-3.0；通过网络提供本服务时须提供源码，源码地址：https://github.com/Su-Qingmu/livingmemory-mcp
 

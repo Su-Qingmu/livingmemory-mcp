@@ -140,3 +140,43 @@ W2b2 交付：图谱领域模型（`livingmemory/models/graph_models.py`，与�
 实测：主分支 `tests_new` **320 passed / 2 skipped / 3 deselected**；W2 门禁 **66/66**；M1 **27/27**、M1.5 **61/61**；独立覆盖率 **82%**（门槛 80，exit 0）；上游回归 **1 failed / 1762 passed / 2 deselected**（唯一失败为既有 Node 24 资产构建项，与本批无关）、插件覆盖率 **86%**（exit 0）。详见 `docs/standalone/w2b2-report.md`。
 
 **下一步**：W2c（向量路完整接线 + Recall@5 真实对拍）待放行；远程 `origin/standalone/mcp-service` 仍为 M0.1 的 `0edea50`，M1 / M1.5 / W2a / W2b1 / W2b2 的提交**一律不推送**。
+
+## 远程发布状态修订（2026-12-25，负责人新指示，追加式，不覆盖上文）
+
+> **触发**：负责人 2026-12-25 指示「关联 https://github.com/Su-Qingmu/livingmemory-mcp 并在此提交代码、pr、issue，将当前成果推送一下」。
+> **取代关系**：本节**取代**上文 M0.1–W2b2 各批「远程 `origin/standalone/mcp-service` 仍为 `0edea50`、一律不推送」的**暂缓状态**（该暂缓源于负责人 2026-12-23 / 2026-12-24 的「不推送 / 不向原仓库提交 PR」指示）。**「不向原仓库（上游 `astrbot_plugin_livingmemory`）提交任何 PR / Issue」的约束依旧有效** —— 本次推送、提 PR、建 Issue 的目标仓库是负责人自有的 `Su-Qingmu/livingmemory-mcp`。
+
+### 1. 本次发布内容
+
+| 项 | 值 |
+| --- | --- |
+| 目标仓库 | `Su-Qingmu/livingmemory-mcp`（负责人自有，public） |
+| 目标分支 | `standalone/mcp-service` |
+| 推送区间 | `0edea50` → `cb5f218`（M1 / M1.5 / W2a / W2b1 / W2b2 的代码与文档），其后 +1 个仅含本节的文档提交 |
+| 提交数 | 相对 M0.1 基线共 **36** 个提交（本次文档提交后 **37** 个） |
+| 差异规模 | 相对 master **156 files / +32685 / 零删除**（纯增量；本次文档提交只增加文档行） |
+| PR | **#1**（**draft**）`standalone/mcp-service` → `master`：https://github.com/Su-Qingmu/livingmemory-mcp/pull/1 |
+| PR 状态 | **draft 是有意保留**：master 是插件主线，合并与否属负责人决策，避免误合并 |
+| Issue #3 | W2c：向量路完整接线 + Recall@5 真实对拍 —— https://github.com/Su-Qingmu/livingmemory-mcp/issues/3 |
+| Issue #4 | 遗留图谱数据在 space 过滤下默认不可见（M4 回填 / 重新派生待定）—— https://github.com/Su-Qingmu/livingmemory-mcp/issues/4 |
+| Issue #5 | 补独立复审（异构模型或人工）—— https://github.com/Su-Qingmu/livingmemory-mcp/issues/5 |
+
+### 2. Issues 功能的前置处理
+
+仓库此前**禁用** Issues 功能（`POST /repos/Su-Qingmu/livingmemory-mcp/issues` 返回 `410 Issues has been disabled in this repository`），三次 Issue 创建尝试均失败。本次已通过 REST API `PATCH /repos/Su-Qingmu/livingmemory-mcp`（`has_issues: true`，凭据具备 admin 权限）开启该功能，随后三个 Issue 创建成功（HTTP 201）。这是本次唯一一处**仓库设置变更**，其余写入均为分支内容。
+
+### 3. 未纳入本次发布的内容
+
+- 上游插件代码（`core/`、`storage/`、`tests/`、`main.py`、`pytest.ini`、`.github/**`）在移植分支上保持 copy-on-extract 原样，唯一例外 `.coveragerc`（已获批，ADR-023 登记）；
+- **不向上游 `astrbot_plugin_livingmemory` 提交任何 PR / Issue**；
+- W2c（向量路 + Recall@5 真实对拍）**未启动**，待办登记为 Issue #3；独立复审缺口登记为 Issue #5。
+
+### 4. 并行的协作者 PR（不由本批产生）
+
+- **#2** `docs/license-attribution` → `standalone/mcp-service`，作者 `Zi-Mo-2026`，内容为 AGPL-3.0 第 5 条修改声明 + NOTICE 版权归属（2 files / +26 / -0），状态 clean。
+- 该 PR 不在本批范围内，本批**未触碰**；按协作约定**不设定时任务、不轮询**等待其合并，等负责人告知合入后再做后续（确认 master 侧亦有同等声明）。
+
+### 5. 验收门禁（沿用 W2b2 实测值）
+
+独立测试 320 passed / 2 skipped / 3 deselected；W2 门禁 66/66；M1 27/27；M1.5 61/61；独立覆盖率 82%（门槛 80，exit 0）；上游回归 1762 passed + 1 既有失败（`test_dashboard_build_outputs_are_current`，Node 24 资产构建过期，与本批无关）。
+

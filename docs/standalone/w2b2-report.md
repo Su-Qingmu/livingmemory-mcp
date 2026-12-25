@@ -157,4 +157,6 @@
 - 本地分支：`standalone/mcp-service`，本批提交后共 **35 个本地提交**（`git rev-list --count 0edea50..HEAD`，含合并提交），**全部未推送**。
 - 远程 `refs/heads/standalone/mcp-service` 仍为 M0.1 的 `0edea50`；远程 master 为 `8864655`。
 - **未向原仓库提交任何 PR**（负责人 2026-12-24 指示「不要提交任何 pr 到原仓库」）。
+
+> **追加修订（2026-12-25，追加式，不覆盖上文）**：负责人当日改指示「关联 https://github.com/Su-Qingmu/livingmemory-mcp 并在此提交代码、pr、issue，将当前成果推送一下」。本批成果已推送至负责人自有仓库的 `standalone/mcp-service`（`cb5f218`），并开 **PR #1（draft，→ master）** 与 **Issue #3 / #4 / #5**。上文「全部未推送 / 远程仍为 `0edea50`」是**批次收尾当时的状态**，已被取代；「不向原仓库（上游 `astrbot_plugin_livingmemory`）提交任何 PR」的约束**依旧有效**。详见 `docs/standalone/implementation-roadmap.md` 的「远程发布状态修订（2026-12-25）」一节。
 - 上游 `storage/`、`core/`、`tests/`、`main.py`、`pytest.ini`、`.github/**` **零改动**（copy-on-extract 约束）。

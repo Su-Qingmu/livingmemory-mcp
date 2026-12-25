@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 
 import pytest
-
 from livingmemory.config import (
     ConfigError,
     config_path,

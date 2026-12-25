@@ -29,6 +29,7 @@ import types
 from collections import Counter
 from pathlib import Path
 from typing import Any
+
 from livingmemory.engine.service import MemoryService
 from livingmemory.kernel.text_processor import TextProcessor
 from livingmemory.ports.context import AgentIdentity, RequestContext, SpaceGrant

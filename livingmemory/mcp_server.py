@@ -384,6 +384,9 @@ def build_http_app(
         stateless_http=True,
     )
     from livingmemory.dashboard import create_dashboard_app
+    from livingmemory.setup_page import SetupApp
+
+    setup_app = SetupApp(tools.db_path)
 
     def _authorize(namespace: str) -> bool:
         identity = get_current_identity()
@@ -399,16 +402,33 @@ def build_http_app(
         path = scope.get("path", "") if scope.get("type") == "http" else ""
         if path == "/dashboard" or path.startswith("/dashboard/"):
             await dashboard(scope, receive, send)
+        elif path in ("/setup", "/settings"):
+            await setup_app(scope, receive, send)
         else:
             await app(scope, receive, send)
 
-    return AuthMiddleware(
+    authed = AuthMiddleware(
         _router,
         store=auth_store,
         rate_limiter=rate_limiter,
         audit_log=audit_log,
         default_namespace=DEFAULT_NAMESPACE,
     )
+
+    async def _outer(scope: Any, receive: Any, send: Any) -> None:
+        # 首次无配置时放行 /setup 引导页；落盘后恢复鉴权。
+        from livingmemory.config import config_path
+
+        if (
+            scope.get("type") == "http"
+            and scope.get("path") == "/setup"
+            and not config_path(tools.db_path).exists()
+        ):
+            await setup_app(scope, receive, send)
+            return
+        await authed(scope, receive, send)
+
+    return _outer
 
 
 async def _run_stdio(db_path: str) -> None:
@@ -501,6 +521,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="HTTP bind host (env LM_HOST, default 127.0.0.1)",
     )
     parser.add_argument(
+        "--mode",
+        choices=("simple", "geek"),
+        default=None,
+        help="首次安装模式 simple=简易 geek=极客（env LM_MODE）",
+    )
+    parser.add_argument(
         "--port",
         type=int,
         default=None,
@@ -541,18 +567,147 @@ def _build_parser() -> argparse.ArgumentParser:
     revoke.add_argument("--token-id", required=True)
 
     admin_sub.add_parser("list", parents=[db_parent])
+
+    setup = sub.add_parser("setup", help="首次安装向导（简易/极客）")
+    setup.add_argument("--mode", choices=("simple", "geek"), default=None)
+    setup.add_argument(
+        "--non-interactive",
+        action="store_true",
+        help="非交互：用默认值/环境变量直接落配置",
+    )
+
+    config = sub.add_parser("config", help="查看/修改配置与模式")
+    config_sub = config.add_subparsers(dest="config_command", required=True)
+    config_sub.add_parser("show", parents=[db_parent])
+    set_cmd = config_sub.add_parser("set", parents=[db_parent])
+    set_cmd.add_argument("key")
+    set_cmd.add_argument("value")
+    set_cmd.add_argument("--yes", action="store_true", help="确认危险参数改动")
+    mode_cmd = config_sub.add_parser("mode", parents=[db_parent])
+    mode_cmd.add_argument("mode", choices=("simple", "geek"))
     return parser
+
+
+def _config_main(args: argparse.Namespace) -> int:
+    from livingmemory.config import (
+        FIELD_BY_KEY,
+        MODE_LABELS,
+        ConfigError,
+        config_path,
+        dangerous_changes,
+        ensure_config,
+        load_config,
+        resolve,
+        save_config,
+    )
+
+    path = config_path(args.db)
+    try:
+        if args.command == "setup":
+            ensure_config(
+                args.db,
+                mode=args.mode or os.environ.get("LM_MODE"),
+                interactive=not args.non_interactive and sys.stdin.isatty(),
+            )
+            # 已有配置时 setup 显式重跑向导
+            if path.exists() and args.mode:
+                current = load_config(path)
+                current["mode"] = args.mode
+                save_config(path, current)
+            print(f"配置文件：{path}")
+            cfg = load_config(path)
+            if cfg.get("transport") == "http":
+                store = AuthStore(args.db)
+                try:
+                    store.create_agent("admin", "管理员")
+                    store.grant("admin", "default", can_read=True, can_write=True)
+                    token_id, plaintext = store.create_token("admin", label="setup")
+                    print(f"管理员 token（只显示一次，请保存）：{plaintext}")
+                    print(
+                        f"token_id={token_id}，吊销：admin revoke --token-id {token_id}"
+                    )
+                except ValueError:
+                    print(
+                        "管理员 agent 已存在，未重复生成 token；"
+                        "需要新 token 用 admin create-token。"
+                    )
+            return 0
+        if args.config_command == "show":
+            resolved = resolve(args.db)
+            print(f"配置文件：{path}")
+            print(
+                f"模式：{MODE_LABELS[resolved['mode']['value']]}"
+                f"（{resolved['mode']['source']}）"
+            )
+            for key, item in resolved.items():
+                if key in ("mode", "_config_path"):
+                    continue
+                f = FIELD_BY_KEY[key]
+                shown = "***" if f.kind == "secret" and item["value"] else item["value"]
+                mark = " ⚠" if f.danger else ""
+                print(
+                    f"{f.group} {f.label}({key}) = {shown!r} [{item['source']}]{mark}"
+                )
+            return 0
+        current = load_config(path)
+        if args.config_command == "mode":
+            current["mode"] = args.mode
+            save_config(path, current)
+            print(f"已切换为{MODE_LABELS[args.mode]}，已有配置值保留。")
+            return 0
+        # set
+        if args.key not in FIELD_BY_KEY:
+            print(
+                f"未知配置项 {args.key}，用 config show 查看合法项。", file=sys.stderr
+            )
+            return 2
+        new = dict(current)
+        new.setdefault("mode", "simple")
+        new[args.key] = args.value
+        changes = dangerous_changes(current, new)
+        if changes and not args.yes:
+            for f, old, new_v in changes:
+                print(
+                    f"⚠ 重要参数「{f.label}」{old!r} -> {new_v!r}：{f.danger}",
+                    file=sys.stderr,
+                )
+            print("确认改动请加 --yes。", file=sys.stderr)
+            return 2
+        save_config(path, new)
+        print(f"已保存 {args.key}（旧配置备份 {path}.bak，重启生效）")
+        return 0
+    except ConfigError as exc:
+        print(f"配置错误：{exc}", file=sys.stderr)
+        return 2
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
+    if args.command in ("setup", "config"):
+        return _config_main(args)
     if args.command == "admin":
         try:
             return _admin_main(args)
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+    # 首次运行向导（已有部署不打扰）+ 配置文件注入环境
+    from livingmemory.config import (
+        ConfigError,
+        apply_to_env,
+        ensure_config,
+        resolve,
+    )
+
+    try:
+        ensure_config(args.db, mode=args.mode or os.environ.get("LM_MODE"))
+        apply_to_env(resolve(args.db))
+    except ConfigError as exc:
+        print(f"配置错误：{exc}", file=sys.stderr)
+        return 2
+    if os.environ.get("LM_DB_PATH"):
+        args.db = os.environ["LM_DB_PATH"]
     transport = args.transport or os.environ.get("LM_TRANSPORT", "stdio")
     if transport == "streamable-http":
         transport = "http"

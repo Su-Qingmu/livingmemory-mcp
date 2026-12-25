@@ -7,6 +7,16 @@
 
 本分支把 LivingMemory 移植为通用 MCP 记忆服务，不依赖 AstrBot。
 
+### 新手快速开始（简易模式，三步）
+
+```bash
+pip install -r requirements.txt -r requirements-mcp.txt
+python -m livingmemory.mcp_server setup   # 首次向导：选简易模式，一路回车用推荐值
+python -m livingmemory.mcp_server --db /path/to/memory.db
+```
+
+首次运行会自动进入安装向导：**简易模式**（推荐新手，只配数据库路径、传输方式、向量/总结开关）或**极客模式**（全部配置项）。模式后续可改：`config mode geek|simple`、`config show`（标明每项来源）、`config set <项> <值>`，或 Dashboard 的 `/setup`、`/settings` 页。标 ⚠ 的重要参数（数据库路径、embedding 模型/维度、限流等）改动需二次确认，改错有中文提示，旧配置自动备份 `.bak`。
+
 安装与启动（Python 3.12）：
 
 ```bash

@@ -248,3 +248,18 @@ DocumentStore.initialize() → DocumentStore.migrate() → VectorIndex.initializ
 5. **错误语义**：与既有端口一致 —— 未知表/列 → InvalidRequestError；唯一键冲突 → ConflictError；busy/磁盘满 → TransientError；生命周期违规 → ClosedError。
 6. **所有权**：契约由主架构师独占；实现落在 `livingmemory/storage/graph_store.py`，`DocumentStore` 仅做委托；引擎层只调用端口方法，不出现图谱 SQL。
 7. **与 A5 / A6 的关系**：`DocumentQuery` 的过滤字段仍不适用于图谱检索（图谱有自己的 scope 列）；A6 提到的原子 scope 检索路仍属 W2b2/M4 的后续项，本批未做。
+## 15. 冻结修订 A8：W2c 的向量 scope 与图谱向量端口方法（2026-12-25，ADR-028）
+
+与 §10（A1）、§11（A2/A3/A4）、§12（A5）、§13（A6）、§14（A7）并行生效，**不覆盖**上文。
+
+1. **`DocumentStore` 新增 3 个方法**（八端口清单不变）：
+
+| 方法 | 签名 | 语义 |
+| --- | --- | --- |
+| `list_document_ids` | `(*, space_ids=None, persona_id=None, statuses=("active",), tx=None) -> list[int]` | in-scope 文档 id（升序）；向量路 scope 前置过滤的候选集，检索前收敛、与 BM25/Graph 同口径（过滤先于 LIMIT）。空结果 = 无候选，不是无过滤 |
+| `update_graph_entry_vector_doc_ids` | `(entry_vector_doc_ids: Mapping[int, int], *, tx=None) -> int` | 把图向量文档 id 写回 `graph_entries.vector_doc_id`（上游 `update_entry_vector_doc_ids` 接缝）；上游 manager 只写第一条入口，本端口按传入映射原样写；返回更新行数 |
+| `list_graph_vector_entries` | `(*, space_ids=None, persona_id=None, tx=None) -> list[dict[str, Any]]` | 带 `vector_doc_id` 的图谱入口（entry_id / source_memory_id / vector_doc_id / content / metadata），scope/persona 在 SQL 中先于任何向量 LIMIT 过滤，非 active 源文档排除；图向量路的候选集与回读来源 |
+
+2. **scope 口径**：`space_ids` 为 None 表示不过滤，单值为 `= ?`，多值为 `IN (...)`（与 A7 一致）；图谱侧 scope 列仍承载 `space_id`（ADR-027）。引擎层把空 space 元组解释为「无可读空间」并短路返回空，不调用端口做无过滤检索。
+3. **事务规则**：与既有端口一致 —— `tx=None` 自带一个事务，`tx=<handle>` 并入调用方事务且不自行提交/回滚。图向量索引本身在事务外（提交后补做，失败不回滚文档，`vector_doc_id` 保持 NULL 由关键词腿兜底）。
+4. **所有权**：实现落在 `livingmemory/storage/{document_store,graph_store}.py`，`DocumentStore` 仅做委托；引擎层只调用端口方法，不出现 SQL。签名快照与 fake 已同步（`tests_new/contract/`）。

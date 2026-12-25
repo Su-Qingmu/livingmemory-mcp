@@ -226,3 +226,101 @@ class OpenAICompatEmbedder:
                 vector.append(number)
             vectors.append(vector)
         return vectors
+
+
+# ---------------------------------------------------------------------------
+# Configuration factory (W2c, ADR-016): environment / explicit config only.
+# No vendor is hardcoded and nothing is auto-detected: with no configuration
+# the factory returns None and the service runs BM25-only with
+# health vector=disabled.  A half-configured provider is a configuration
+# error (fail fast at startup) rather than a silent degradation, and error
+# messages name the missing keys without echoing any values.
+# ---------------------------------------------------------------------------
+
+#: Environment variables read by :func:`provider_from_env`.
+ENV_PROVIDER = "LM_EMBEDDING_PROVIDER"
+ENV_BASE_URL = "LM_EMBEDDING_BASE_URL"
+ENV_API_KEY = "LM_EMBEDDING_API_KEY"
+ENV_MODEL = "LM_EMBEDDING_MODEL"
+ENV_DIM = "LM_EMBEDDING_DIM"
+ENV_TIMEOUT = "LM_EMBEDDING_TIMEOUT"
+ENV_QUERY_PREFIX = "LM_EMBEDDING_QUERY_PREFIX"
+
+
+def provider_from_config(
+    config: dict[str, Any] | None,
+) -> EmbeddingProvider | None:
+    """Build a provider from an explicit config mapping (or return None).
+
+    Recognised keys: ``embedding_provider`` ("" / "openai-compatible" /
+    "hashing"), ``embedding_base_url``, ``embedding_api_key``,
+    ``embedding_model``, ``embedding_dim``, ``embedding_timeout``,
+    ``embedding_query_prefix``.  An empty provider with no other embedding
+    keys means "not configured" -> None (BM25-only, ADR-016).
+    """
+    cfg = dict(config or {})
+    kind = str(cfg.get("embedding_provider") or "").strip().lower()
+    base_url = str(cfg.get("embedding_base_url") or "").strip()
+    if not kind:
+        kind = "openai-compatible" if base_url else ""
+    if not kind:
+        return None
+    if kind == "hashing":
+        dim = cfg.get("embedding_dim") or 64
+        return HashingEmbedder(
+            int(dim), model=str(cfg.get("embedding_model") or "hashing-embedder-v1")
+        )
+    if kind != "openai-compatible":
+        raise ValueError(
+            "unknown embedding_provider "
+            f"{kind!r}: expected 'openai-compatible' or 'hashing'"
+        )
+    missing = [
+        name
+        for name, value in (
+            ("embedding_base_url", base_url),
+            ("embedding_api_key", cfg.get("embedding_api_key")),
+            ("embedding_model", cfg.get("embedding_model")),
+            ("embedding_dim", cfg.get("embedding_dim")),
+        )
+        if value in (None, "")
+    ]
+    if missing:
+        raise ValueError(
+            "embedding provider is half-configured; missing: " + ", ".join(missing)
+        )
+    return OpenAICompatEmbedder(
+        base_url,
+        str(cfg["embedding_api_key"]),
+        str(cfg["embedding_model"]),
+        int(cfg["embedding_dim"]),
+        timeout=float(cfg.get("embedding_timeout") or 30.0),
+        query_prefix=str(cfg.get("embedding_query_prefix") or ""),
+    )
+
+
+def provider_from_env(
+    env: dict[str, str] | None = None,
+) -> EmbeddingProvider | None:
+    """Build a provider from LM_EMBEDDING_* environment variables.
+
+    ``env=None`` reads ``os.environ``.  No variables set -> None (BM25-only).
+    """
+    import os
+
+    source = os.environ if env is None else env
+    config: dict[str, Any] = {}
+    mapping = {
+        ENV_PROVIDER: "embedding_provider",
+        ENV_BASE_URL: "embedding_base_url",
+        ENV_API_KEY: "embedding_api_key",
+        ENV_MODEL: "embedding_model",
+        ENV_DIM: "embedding_dim",
+        ENV_TIMEOUT: "embedding_timeout",
+        ENV_QUERY_PREFIX: "embedding_query_prefix",
+    }
+    for env_name, key in mapping.items():
+        value = source.get(env_name)
+        if value not in (None, ""):
+            config[key] = value
+    return provider_from_config(config)

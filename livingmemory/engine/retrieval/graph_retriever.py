@@ -9,8 +9,9 @@ the score breakdown keys are copied unchanged.
 
 Host seams replaced
 -------------------
-* the upstream GraphVectorRetriever -> optional.  The standalone service has
-  no graph vector index yet (W2c), so the route runs the keyword leg only.
+* the upstream GraphVectorRetriever -> optional.  Since W2c (ADR-028) the
+  composition root wires the ported graph vector retriever when an embedding
+  provider is configured; without one the route runs the keyword leg only.
   That is the upstream degradation branch: the fusion receives an empty
   vector list and the keyword ranking is preserved.
 * the upstream ``core.utils.number_utils`` helpers -> the copies that live in
@@ -74,7 +75,9 @@ class GraphRetriever:
 
     @property
     def vector_enabled(self) -> bool:
-        return self.vector_retriever is not None
+        if self.vector_retriever is None:
+            return False
+        return bool(getattr(self.vector_retriever, "enabled", True))
 
     async def search(
         self,

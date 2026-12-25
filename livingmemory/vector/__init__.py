@@ -14,12 +14,22 @@ Gate rules honoured here:
 
 from __future__ import annotations
 
-from .embedding import EmbeddingProvider, HashingEmbedder, OpenAICompatEmbedder
+from .embedding import (
+    EmbeddingProvider,
+    HashingEmbedder,
+    OpenAICompatEmbedder,
+    provider_from_config,
+    provider_from_env,
+)
 from .faiss_index import FaissVectorIndex
+from .generations import FileGenerationStore
 
 __all__ = [
     "EmbeddingProvider",
     "FaissVectorIndex",
+    "FileGenerationStore",
     "HashingEmbedder",
     "OpenAICompatEmbedder",
+    "provider_from_config",
+    "provider_from_env",
 ]

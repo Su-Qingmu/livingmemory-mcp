@@ -56,6 +56,7 @@ class MemoryWriter:
         vector_index: Any = None,
         config: dict[str, Any] | None = None,
         graph_extractor: Any = None,
+        graph_vector_retriever: Any = None,
     ) -> None:
         self.store = store
         self.vector_index = vector_index
@@ -64,6 +65,9 @@ class MemoryWriter:
         # None disables the graph write, exactly like upstream skips the
         # graph store when it is not configured.
         self.graph_extractor = graph_extractor
+        # W2c: the graph vector half.  None (or a disabled retriever) leaves
+        # graph_entries.vector_doc_id NULL - the BM25-only degradation.
+        self.graph_vector_retriever = graph_vector_retriever
 
     # -- helpers ------------------------------------------------------------
     @staticmethod
@@ -221,14 +225,47 @@ class MemoryWriter:
             # + atoms + source record either all commit or all roll back
             # (ports-contract section 5).
             async with self.store.transaction() as handle:
-                result = await self._write_set(ctx, atom, doc, handle)
+                result, graph_entries, entry_ids = await self._write_set(
+                    ctx, atom, doc, handle
+                )
             vector_indexed = await self._index_vector(
                 result.memory_id, doc.text, enabled=bool(atom.index_vector)
             )
+            await self._index_graph_vector(graph_entries, entry_ids)
             return replace(result, vector_indexed=vector_indexed)
         # The caller owns the transaction: the vector step is skipped and the
         # caller must re-index afterwards (ports-contract section 5).
-        return await self._write_set(ctx, atom, doc, tx)
+        result, _entries, _entry_ids = await self._write_set(ctx, atom, doc, tx)
+        return result
+
+    async def _index_graph_vector(
+        self, graph_entries: list[Any], entry_ids: list[int]
+    ) -> int | None:
+        """Index the aggregated graph vector after commit (W2c, ADR-028).
+
+        Mirrors the upstream manager: one aggregated vector per memory, its
+        id persisted on the first graph entry only.  Failure never rolls
+        back the committed document; the entry keeps a NULL vector_doc_id
+        and the graph route runs its keyword leg for that memory.
+        """
+        retriever = self.graph_vector_retriever
+        if retriever is None or not graph_entries or not entry_ids:
+            return None
+        if not getattr(retriever, "enabled", False):
+            return None
+        try:
+            vector_doc_id = await retriever.add_memory_entries(
+                [(entry.content, dict(entry.metadata)) for entry in graph_entries]
+            )
+            if vector_doc_id is None:
+                return None
+            await self.store.update_graph_entry_vector_doc_ids(
+                {int(entry_ids[0]): int(vector_doc_id)}
+            )
+            return int(vector_doc_id)
+        except Exception:
+            logger.warning("[Write] 图向量写入失败", exc_info=True)
+            return None
 
     async def _write_set(
         self,
@@ -236,8 +273,12 @@ class MemoryWriter:
         atom: MemoryWrite,
         doc: MemoryDoc,
         tx: TxHandle,
-    ) -> WriteResult:
-        """Write the document row, its FTS row, the atoms and the source record."""
+    ) -> tuple[WriteResult, list[Any], list[int]]:
+        """Write the document row, its FTS row, the atoms and the source record.
+
+        Returns the result plus the extracted graph entries and their row ids
+        so the caller can index the graph vector after commit (W2c).
+        """
         memory_id = await self.store.upsert(doc, tx=tx)
         atoms_written = 0
         prepared = self._prepare_atoms(atom, doc)
@@ -246,7 +287,8 @@ class MemoryWriter:
                 item.parent_memory_id = memory_id
             written = await self.store.insert_atoms(memory_id, prepared, tx=tx)
             atoms_written = len(written)
-        graph_entries = 0
+        graph_entries: list[Any] = []
+        entry_ids: list[int] = []
         if self.graph_extractor is not None:
             graph = self.graph_extractor.extract(
                 memory_id, doc.text, doc.metadata, atoms=prepared
@@ -254,19 +296,22 @@ class MemoryWriter:
             # The graph entry scope column carries the space_id (ADR-027).
             for entry in graph.entries:
                 entry.session_id = doc.space_id
-            graph_entries = await self.store.store_graph_structure(
+                entry.metadata.setdefault("source_memory_id", memory_id)
+            graph_entries = list(graph.entries)
+            entry_ids = await self.store.store_graph_structure(
                 graph.nodes, graph.edges, graph.entries, tx=tx
             )
         if atom.source:
             await self.store.upsert_memory_source(memory_id, [atom.source], tx=tx)
-        return WriteResult(
+        result = WriteResult(
             memory_id=memory_id,
             doc_id=doc.doc_id,
             action="created",
             vector_indexed=False,
             atoms_written=atoms_written,
-            graph_entries=graph_entries,
+            graph_entries=len(entry_ids),
         )
+        return result, graph_entries, entry_ids
 
     @staticmethod
     def _prepare_atoms(atom: MemoryWrite, doc: MemoryDoc) -> list[MemoryAtom]:
@@ -437,6 +482,7 @@ class MemoryWriter:
     ) -> int:
         """Soft delete; the storage layer drops the FTS row."""
         changed = 0
+        forgotten: list[int] = []
         for memory_id in memory_ids:
             doc = await self.store.get(memory_id, tx=tx)
             if doc is None or doc.status == "deleted":
@@ -448,5 +494,16 @@ class MemoryWriter:
             # the graph artifacts of that memory go with it (W2b2)
             await self.store.delete_graph_for_memory(memory_id, tx=tx)
             await self.store.delete_memory_source(memory_id, tx=tx)
+            forgotten.append(int(memory_id))
             changed += 1
+        if tx is None and forgotten and self.graph_vector_retriever is not None:
+            # Graph vector ids equal source memory ids (ADR-028); removal is
+            # best-effort after commit, stale vectors are unreachable anyway
+            # because the scope pre-filter only admits live entries.
+            try:
+                await self.graph_vector_retriever.delete_entries_batch(
+                    {memory_id: [memory_id] for memory_id in forgotten}
+                )
+            except Exception:
+                logger.warning("[Write] 图向量删除失败", exc_info=True)
         return changed

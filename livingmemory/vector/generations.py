@@ -9,12 +9,18 @@ generation methods and the on-disk index artefacts in data_dir/faiss/.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import tempfile
 import time
 from collections.abc import Sequence
 from typing import Any
 
-from livingmemory.ports.errors import InvalidRequestError
+from livingmemory.ports.errors import (
+    ConflictError,
+    InvalidRequestError,
+    NotFoundError,
+)
 from livingmemory.ports.types import IndexMetadata
 
 
@@ -140,3 +146,188 @@ class GenerationManager:
                 await self.remove_files(row.generation, include_final=True)
                 deleted += 1
         return deleted
+
+
+class FileGenerationStore:
+    """JSON-file generation metadata for a secondary vector index (W2c).
+
+    The document vector index keeps its generation rows in SQLite through
+    the DocumentStore port (ADR-017 / A1).  The graph vector index is a
+    second, independent FAISS index (upstream keeps a dedicated graph-vector
+    store); sharing the single-active-generation table would make the two
+    indexes retire each other's generations.  This store implements the same
+    six generation methods against a JSON file inside the graph index's own
+    data directory, so the graph index reuses FaissVectorIndex unchanged and
+    no SQL appears outside the storage layer.  Writes are atomic
+    (temp file + os.replace), mirroring the index artefact policy.
+    """
+
+    def __init__(self, path: str) -> None:
+        self._path = str(path)
+        self._rows: dict[int, dict[str, Any]] | None = None
+        self._next_generation = 1
+
+    # -- persistence ---------------------------------------------------------
+    def _load(self) -> dict[int, dict[str, Any]]:
+        if self._rows is None:
+            self._rows = {}
+            try:
+                with open(self._path, encoding="utf-8") as handle:
+                    payload = json.load(handle)
+            except (OSError, ValueError):
+                payload = {}
+            for raw in payload.get("generations", []):
+                row = dict(raw)
+                generation = int(row["generation"])
+                self._rows[generation] = row
+                self._next_generation = max(self._next_generation, generation + 1)
+        return self._rows
+
+    def _save(self) -> None:
+        rows = self._load()
+        directory = os.path.dirname(self._path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+        payload = {
+            "generations": [rows[key] for key in sorted(rows)],
+        }
+        fd, tmp_path = tempfile.mkstemp(
+            prefix=".lm_generations_", suffix=".json.tmp", dir=directory or "."
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(payload, handle, ensure_ascii=False, sort_keys=True)
+            os.replace(tmp_path, self._path)
+        finally:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+
+    @staticmethod
+    def _to_meta(row: dict[str, Any]) -> IndexMetadata:
+        return IndexMetadata(
+            embedding_model=str(row["embedding_model"]),
+            dimension=int(row["dimension"]),
+            version=str(row["index_version"]),
+            fingerprint=str(row["fingerprint"]),
+            generation=int(row["generation"]),
+            created_at=float(row["created_at"]),
+            vector_updated_at=row.get("vector_updated_at"),
+            state=str(row["state"]),
+            count=int(row.get("built_count") or 0),
+        )
+
+    # -- the six generation methods (same semantics as the SQLite store) -----
+    async def create_vector_generation(
+        self, meta: IndexMetadata, *, tx: Any = None
+    ) -> int:
+        rows = self._load()
+        if meta.state == "active" and any(
+            row["state"] == "active" for row in rows.values()
+        ):
+            raise ConflictError("an active vector generation already exists")
+        if meta.state == "building" and any(
+            row["state"] == "building" and row["fingerprint"] == meta.fingerprint
+            for row in rows.values()
+        ):
+            raise ConflictError(
+                "a building generation already exists for this fingerprint"
+            )
+        generation = self._next_generation
+        self._next_generation += 1
+        rows[generation] = {
+            "generation": generation,
+            "embedding_model": meta.embedding_model,
+            "dimension": int(meta.dimension),
+            "index_version": meta.version,
+            "fingerprint": meta.fingerprint,
+            "state": meta.state,
+            "created_at": float(meta.created_at),
+            "activated_at": None,
+            "vector_updated_at": meta.vector_updated_at,
+            "built_count": int(meta.count),
+            "total_count": None,
+            "last_memory_id": None,
+            "error": None,
+        }
+        self._save()
+        return generation
+
+    async def update_vector_generation(
+        self,
+        generation: int,
+        *,
+        state: str | None = None,
+        vector_updated_at: float | None = None,
+        built_count: int | None = None,
+        total_count: int | None = None,
+        last_memory_id: int | None = None,
+        error: str | None = None,
+        tx: Any = None,
+    ) -> None:
+        rows = self._load()
+        row = rows.get(int(generation))
+        if row is None:
+            raise NotFoundError(f"unknown vector generation {generation!r}")
+        for key, value in (
+            ("state", state),
+            ("vector_updated_at", vector_updated_at),
+            ("built_count", built_count),
+            ("total_count", total_count),
+            ("last_memory_id", last_memory_id),
+            ("error", error),
+        ):
+            if value is not None:
+                row[key] = value
+        self._save()
+
+    async def activate_vector_generation(
+        self, generation: int, *, tx: Any = None
+    ) -> None:
+        rows = self._load()
+        target = rows.get(int(generation))
+        if target is None:
+            raise NotFoundError(f"unknown vector generation {generation!r}")
+        for row in rows.values():
+            if row["state"] == "active" and row is not target:
+                row["state"] = "retired"
+        target["state"] = "active"
+        target["activated_at"] = time.time()
+        self._save()
+
+    async def get_vector_generation(
+        self, generation: int | None = None, *, tx: Any = None
+    ) -> IndexMetadata | None:
+        rows = self._load()
+        if generation is not None:
+            row = rows.get(int(generation))
+            return self._to_meta(row) if row is not None else None
+        for row in rows.values():
+            if row["state"] == "active":
+                return self._to_meta(row)
+        return None
+
+    async def list_vector_generations(
+        self, *, states: Sequence[str] | None = None
+    ) -> list[IndexMetadata]:
+        rows = self._load()
+        selected = [
+            row for row in rows.values() if states is None or row["state"] in states
+        ]
+        selected.sort(key=lambda row: int(row["generation"]), reverse=True)
+        return [self._to_meta(row) for row in selected]
+
+    async def delete_vector_generation(
+        self, generation: int, *, tx: Any = None
+    ) -> bool:
+        rows = self._load()
+        row = rows.get(int(generation))
+        if row is None:
+            return False
+        if row["state"] == "active":
+            raise ConflictError("cannot delete the active vector generation")
+        del rows[int(generation)]
+        self._save()
+        return True

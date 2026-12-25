@@ -31,7 +31,7 @@ import contextlib
 import json
 import sqlite3
 import time
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -1853,6 +1853,54 @@ class SQLiteDocumentStore:
         """Counts of graph nodes / edges / entries (ADR-027)."""
         self._ensure_open()
         return await _graph_store.graph_stats(self, tx=tx)
+
+    # -- vector scope + graph vector half (W2c batch; ADR-028 / A8) ----------
+    async def list_document_ids(
+        self,
+        *,
+        space_ids: Sequence[str] | None = None,
+        persona_id: str | None = None,
+        statuses: Sequence[str] = ("active",),
+        tx: TxHandle | None = None,
+    ) -> list[int]:
+        """In-scope document ids for the vector route's pre-filter (A8)."""
+        self._ensure_open()
+        query = DocumentQuery(
+            space_ids=tuple(space_ids) if space_ids else None,
+            persona_id=persona_id,
+            statuses=tuple(statuses),
+        )
+        where, params = _build_filters(query)
+        conn = self._conn_for(tx)
+        rows = await self._fetchall(
+            conn, f"SELECT id FROM documents{where} ORDER BY id ASC", params
+        )
+        return [int(row[0]) for row in rows]
+
+    async def update_graph_entry_vector_doc_ids(
+        self,
+        entry_vector_doc_ids: Mapping[int, int],
+        *,
+        tx: TxHandle | None = None,
+    ) -> int:
+        """Persist graph-vector document ids on graph entries (A8)."""
+        self._ensure_open()
+        return await _graph_store.update_entry_vector_doc_ids(
+            self, entry_vector_doc_ids, tx=tx
+        )
+
+    async def list_graph_vector_entries(
+        self,
+        *,
+        space_ids: Sequence[str] | None = None,
+        persona_id: str | None = None,
+        tx: TxHandle | None = None,
+    ) -> list[dict[str, Any]]:
+        """Graph entries carrying a vector_doc_id, scope-filtered (A8)."""
+        self._ensure_open()
+        return await _graph_store.list_vector_entries(
+            self, space_ids=space_ids, persona_id=persona_id, tx=tx
+        )
 
 
 def create_document_store(

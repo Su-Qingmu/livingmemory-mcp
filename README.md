@@ -12,9 +12,14 @@
 ```bash
 pip install -r requirements.txt -r requirements-mcp.txt
 python -m livingmemory.mcp_server --db /path/to/memory.db
+# HTTP（streamable HTTP + Bearer token + 只读 Dashboard /dashboard）：
+python -m livingmemory.mcp_server admin create-agent --db /path/to/memory.db --agent-id my-agent
+python -m livingmemory.mcp_server admin grant --db /path/to/memory.db --agent-id my-agent --space default --read --write
+python -m livingmemory.mcp_server admin create-token --db /path/to/memory.db --agent-id my-agent
+python -m livingmemory.mcp_server --db /path/to/memory.db --transport http --host 127.0.0.1 --port 8000
 ```
 
-环境变量：`LM_DB_PATH` 数据库路径；`LM_EMBEDDING_*` 可选 OpenAI 兼容 embedding provider（不设则 BM25 + 图谱关键词路，health 报 vector=disabled）。
+环境变量：`LM_DB_PATH` 数据库路径；`LM_TRANSPORT/LM_HOST/LM_PORT` HTTP 入口；`LM_EMBEDDING_*` 可选 embedding provider（不设则 BM25 + 图谱，health 报 vector=disabled）；`LM_SUMMARY_BASE_URL/API_KEY/MODEL` 可选总结模型（不设则摄入排队禁用）；`LM_SUMMARY_DAILY_LIMIT` 每日总结调用上限。部署与 Docker 见 `docs/standalone/deployment.md`。
 
 工具（均带 `namespace` 参数，namespace 间隔离）：
 
@@ -26,6 +31,8 @@ python -m livingmemory.mcp_server --db /path/to/memory.db
 | forget | 按 id 遗忘 |
 | list | 列最近记忆 |
 | stats | 计数与健康状态 |
+| ingest_conversation | 投喂对话排队抽取（M4） |
+| process_ingestion | 处理摄入队列（总结模型走 LM_SUMMARY_*） |
 
 遗留 AstrBot 图谱数据以别名 namespace `legacy:&lt;umo&gt;` 寻址（ADR-030），与新 namespace 隔离。
 

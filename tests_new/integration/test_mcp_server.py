@@ -51,11 +51,20 @@ async def test_six_tools_flow_and_namespace_isolation(tools):
 
 
 @pytest.mark.asyncio
-async def test_server_registers_six_tools(tools):
+async def test_server_registers_tools(tools):
     server = build_server(tools)
     listed = await server.list_tools()
     names = {t.name for t in listed}
-    assert names == {"remember", "recall", "search", "forget", "list", "stats"}
+    assert names == {
+        "remember",
+        "recall",
+        "search",
+        "forget",
+        "list",
+        "stats",
+        "ingest_conversation",
+        "process_ingestion",
+    }
 
 
 @pytest.mark.asyncio

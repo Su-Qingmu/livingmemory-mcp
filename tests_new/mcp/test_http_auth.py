@@ -21,7 +21,6 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 import uvicorn
-
 from livingmemory.auth import AuditLog, AuthStore, RateLimiter, hash_token
 from livingmemory.engine.service import MemoryService
 from livingmemory.kernel.text_processor import TextProcessor

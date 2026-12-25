@@ -10,7 +10,6 @@ from urllib.parse import urlencode
 
 import pytest
 import pytest_asyncio
-
 from livingmemory.dashboard import create_dashboard_app, handle_dashboard
 from livingmemory.engine.service import MemoryService
 from livingmemory.kernel.text_processor import TextProcessor

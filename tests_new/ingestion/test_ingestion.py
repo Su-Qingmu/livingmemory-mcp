@@ -5,7 +5,6 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
-
 from livingmemory.engine.service import MemoryService
 from livingmemory.ingestion import (
     ExtractedMemory,

@@ -1,0 +1,22 @@
+LivingMemory MCP
+Copyright (C) 2026 Su-Qingmu (standalone MCP modifications)
+
+This project is a modified version of astrbot_plugin_livingmemory
+Copyright (C) lxfight and contributors
+Original project: https://github.com/lxfight-s-Astrbot-Plugins/astrbot_plugin_livingmemory
+Based on upstream v2.18.1 (8864655).
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, version 3 of the License.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+Source code for network use (AGPL-3.0 section 13):
+https://github.com/Su-Qingmu/livingmemory-mcp

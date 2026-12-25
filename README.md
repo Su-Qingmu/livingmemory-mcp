@@ -2,6 +2,37 @@
 > LivingMemory MCP 是 [astrbot_plugin_livingmemory](https://github.com/lxfight-s-Astrbot-Plugins/astrbot_plugin_livingmemory)（作者 lxfight，基于 v2.18.1）的修改版，由 Su-Qingmu 移植为独立的通用 MCP 记忆服务，移植工作在 `standalone/mcp-service` 分支，设计与进度见 `docs/standalone/`。
 > 本项目以 [AGPL-3.0](LICENSE) 发布，版权归属见 [NOTICE](NOTICE)。下方为上游插件的原始 README，链接指向原项目文档与发布；原项目的名称、logo 与封面图归原作者所有。
 
+
+## 独立 MCP 记忆服务（standalone/mcp-service）
+
+本分支把 LivingMemory 移植为通用 MCP 记忆服务，不依赖 AstrBot。
+
+安装与启动（Python 3.12）：
+
+```bash
+pip install -r requirements.txt -r requirements-mcp.txt
+python -m livingmemory.mcp_server --db /path/to/memory.db
+```
+
+环境变量：`LM_DB_PATH` 数据库路径；`LM_EMBEDDING_*` 可选 OpenAI 兼容 embedding provider（不设则 BM25 + 图谱关键词路，health 报 vector=disabled）。
+
+工具（均带 `namespace` 参数，namespace 间隔离）：
+
+| 工具 | 作用 |
+|---|---|
+| remember | 存一条记忆 |
+| recall | 按查询召回相关记忆 |
+| search | 检索（routes: hybrid/bm25/vector/graph） |
+| forget | 按 id 遗忘 |
+| list | 列最近记忆 |
+| stats | 计数与健康状态 |
+
+遗留 AstrBot 图谱数据以别名 namespace `legacy:<umo>` 寻址（ADR-030），与新 namespace 隔离。
+
+许可证 AGPL-3.0；通过网络提供本服务时须提供源码，源码地址：https://github.com/Su-Qingmu/livingmemory-mcp
+
+---
+
 <p align="center">
   <strong>中文</strong> · <a href="README_en.md">English</a> · <a href="README_ru.md">Русский</a>
 </p>

@@ -136,6 +136,16 @@ def _scope_clause(
     values = _normalize_scopes(space_ids)
     if not values:
         return "", []
+    if column.endswith("session_id"):
+        # ADR-030 (Issue #4): legacy graph entries migrated from AstrBot
+        # carry the upstream UMO in session_id.  The alias space
+        # "legacy:<umo>" addresses them without rewriting history; it
+        # never matches a real space_id, so legacy data stays isolated
+        # from new spaces unless explicitly requested by alias.
+        values = [
+            value[len("legacy:") :] if value.startswith("legacy:") else value
+            for value in values
+        ]
     if len(values) == 1:
         return f"{column} = ?", values
     placeholders = ",".join("?" for _ in values)

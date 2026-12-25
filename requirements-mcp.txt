@@ -1,0 +1,3 @@
+# Standalone MCP server extra dependency (not part of upstream plugin).
+mcp==2.3.0
+faiss-cpu==1.16.1

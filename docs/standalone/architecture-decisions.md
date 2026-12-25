@@ -171,7 +171,7 @@
   - **Recall@5 真实对拍（≥95%）仍未执行**：需要真实老库与上游同源驱动，属 W2c 之后；本批只验证了 BM25 闭环与算法数值对拍。
 - **子代理**：本批派 1 个**只读**复审子代理（verifier）对拍上游算法；计划使用 `custom_provider:qiqi/gpt-6.2-sol`，但该键在当前模型目录**已不可用**（运行时拒绝派工），实际改用**继承模型**执行。
 
-### ADR-026 W2b 拆分与写侧完整原子集（2026-12-24，主架构师）### ADR-027 W2b2 图谱侧移植：scope 落点、原子集、等价改写与裁剪边界（2026-12-24，主架构师）
+### ADR-027 W2b2 图谱侧移植：scope 落点、原子集、等价改写与裁剪边界（2026-12-24，主架构师）
 
 - **触发**：负责人 2026-12-24 指示「现在就开 W2b2」。按 ADR-026，W2b2 = graph 存储 + 图谱抽取 + 图谱路检索 + graph route 接线。
 - **上游规模实测**：图谱侧共 10 个文件约 3745 行（`core/models/graph_models.py` 53、`core/processors/entity_resolver.py` 32 + `graph_extractor.py` 539、`core/managers/graph_memory_manager.py` 415、`core/retrieval/graph_retriever.py` 168 + `graph_keyword_retriever.py` 199 + `graph_vector_retriever.py` 292、`storage/graph_store.py` 193 + `graph_store_write.py` 731 + `graph_store_read.py` 628 + `graph_store_snapshot.py` 527）。
@@ -200,6 +200,8 @@
 - **hybrid 路不做改动**：上游 hybrid = BM25 + 向量，本服务保持不变。契约 §7「召回走 BM25 + Graph」在本批的落地口径是：**图谱路作为可显式请求的独立路线提供**（`routes=("graph",)` 或 `("bm25","graph")`），BM25-only 模式下调用方可走 BM25+Graph 双路；把图谱并入 hybrid 的融合会改排序语义，需另开 ADR 重做，本批不做。
 - **子代理**：本批**未产出独立复审结论** —— 上游记录的 `custom_provider:qiqi/*` 键在当前模型目录不可用，改用继承模型的两轮派工在 30 分钟内零输出被终止（W2a 批次已如实登记）。本批的替代证据是**逐行对拍**：`graph_extractor.py` / `entity_resolver.py` / `graph_models.py` 与上游逐行一致（脚本化 diff，差异 0 行）；其余搬运件的差异均为本 ADR 登记的接缝改写，并由 `scripts/verify_standalone_w2.py` 的 66 项断言与 `tests_new/graph/**` 的 34 项测试钉住。**仍缺**：一次独立的人工或异构模型复审。
 
+### ADR-026 W2b 拆分与写侧完整原子集（2026-12-24，主架构师）
+
 - **触发**：负责人 2026-12-24 指示「现在就开 W2b」。按 ADR-025，W2b = atom/graph 存储移植与图谱路接线。
 - **批次再拆分（追加式，不覆盖 ADR-025）**：实测上游图谱侧需要移植 4 组模块约 3200 行（`core/models/graph_models.py`、`core/processors/entity_resolver.py` + `graph_extractor.py`、`storage/graph_store.py` + `graph_store_read/write/snapshot.py`、`core/managers/graph_memory_manager.py`、`core/retrieval/graph_retriever.py` + `graph_keyword_retriever.py`），且图谱路的排序语义需要单独设计。故把 W2b 拆为：
   - **W2b1（本批）= atom 存储 + source 存储 + 写侧完整原子集**：把冻结契约 `WritePort.write` 的原子集从「documents + FTS」补成「documents + FTS + atoms + source」。
@@ -212,3 +214,18 @@
 - **atom FTS 口径（刻意）**：上游 atom FTS 内容 = 纯词元（`" ".join(tokenize_async(...))`）；独立服务沿用 M1.5 已写入迁移库的**内核口径**（jieba 词元 + CJK 二字组，`preprocess_for_bm25`），与 `atom_store_fts_state.fts_format='tokenized'`（ADR-023 A4）一致，索引侧与查询侧同口径；不新增第二套口径。
 - **scope 映射（沿用 ADR-025）**：上游 atom 的 `adapter_sql` 归属过滤在独立服务不存在（无适配器维度），故 `count_atoms` / `count_by_type` / `get_stats` 不加该过滤 —— 与上游「无适配器上下文时不过滤」的分支一致。
 - **未做的部分（列入 W2b2 / M4）**：atom 检索路（scope 过滤的 `search_fts`）、`touch` / `reinforce`、过期清扫（`expire_stale_atoms` / `cleanup_forgotten` / `forget_expired_atoms`）、graph 存储与图谱路、上游 `classify_atoms` 的自动原子抽取（上游在 `summary_schema_version == "v2"` 时自动派生原子；独立服务只写调用方显式给出的原子）。
+
+### ADR-028 独立复审修复：失败语义、persona、结构层 scope 与归档口径（2026-12-25，追加式修订）
+
+- **背景**：`independent-review-2026-12-25.md`（Issue #5）总判定不通过。本 ADR 追加登记修复处置；ADR-026/027 原文保留不删，下述条目与原文冲突时以本 ADR 为准。
+- **ADR-027「失败面严格小于」改述（一致性/可用性取舍）**：原文「本服务整单回滚，失败面严格小于上游」不成立——一致性失败面更小（无半成品图谱），但可用性失败面严格更大（上游图谱失败文档照常写入，本服务整单拒绝且无重建兜底）。修订后的取舍：图谱**抽取**在事务外预检，抽取失败降级为仅文档写入并登记 `graph_degraded` 标记（metadata + `WriteResult.graph_degraded`），恢复上游可用性；图谱**存储**失败仍整单回滚（一致性）；入参类型错误（metadata 形状、孤代理、非 JSON 值）在开事务前映射 `InvalidRequestError`（400），不再以 500 冒出。ADR-026 对 atoms/source 的「严格小于」同理只指一致性面。
+- **forget 事务化 + 可重试补删**：forget 全程一个事务；对已 deleted 行重调用仍补删 atoms/graph/source 残留并计入返回值，半成品不再永久残留含全文 summary 的 entry。
+- **update 改文本重抽图谱**：text/topics/key_facts/metadata 变更时事务外重抽、事务内删旧图谱并写入新图谱；抽取失败则删旧图谱（不留过期 summary）+ 降级标记，文档更新照常落地。entry_key 以 `sha1(旧key|memory_id)` 重键（占位 id 抽取的绑定方式，write/update 同一推导、结果确定）。
+- **persona 接通**：`SearchSpec.persona_id` 新增字段，引擎三路（BM25/hybrid 含向量、graph、直连 vector）统一传参，不再硬编码 None；`MemoryRecall.recall` 同步加 `persona_id` 参数。
+- **C4 status 迁移推断修正**：未知/非法 status 不再推断 active（上游 `COALESCE(status,'active')='active'` 本就排除），映射 `archived` 并把原值保存在 `metadata.legacy_status`；缺失/null status 即使有 supersede 标记也与上游一致为 `active`（superseded_by/at 与 tx_to 保留）。`update_fields`/软删同步 `metadata.status` 与物理列，杜绝两处不一致。
+- **C5 入口 FTS 单字/两字守卫（量化）**：索引侧与查询侧统一展开中文单字（停用词除外）+ 二字组 + 英文/数字连续段，使「北京」命中「北边和京城」、单字命中复合词内部、`hello` 命中 `hello-world`（清洗粘连的 `helloworld` 保留）。量化（5 句样本实测）：jieba 口径索引词元 61 → 99（+62%），builtin 口径 96 → 98（+2%，其词元本就是单字）；查询词元「北京」1 → 3、`hello-world` 1 → 3。BM25 排序因此变化，属已知差异；存量库需 `rebuild_fts` / `rebuild_fts_table` 回填新词元后才生效。ADR-027 第 6 条「子集、不丢召回」论断为假，作废。
+- **C1 `_scope_clause` normalize**：补上游 `normalize_memory_scopes`（strip/去重/裸字符串按单 scope/空结果不过滤），ADR-027 第 1 条「逐字照搬」至此成立。
+- **跨 space 结构层过滤**：节点匹配、邻居遍历、hub 度数均加 space/persona/status 过滤——他 space 的边不再作桥梁、度数不再跨 space 计数；无 scope 证据的边在 scope 过滤下排除。节点可见性改为「至少一条关联 entry 可见」，共享节点一端归档另一端仍可扩展（ADR-027 第 5 条谓词随之修订）。
+- **归档口径统一**：三处统一为同一 `statuses` 元组——默认 `("active",)`，`include_superseded` 时 `("active","superseded")`，BM25/vector/graph（含邻居遍历）同口径；archived/deleted 在任何口径下都不召回。端口方法 `search_graph_entries` / `search_graph_node_ids` / `list_graph_entries_for_nodes` / `list_graph_neighbor_node_ids` 新增 `space_ids`/`persona_id`/`statuses` 参数（契约快照与 fake 同步更新）。
+- **json_utils 偏离补登记**：`livingmemory/models/json_utils.py` 相对上游 `core/utils/json_utils.py` 有两处宽容化偏离——接受 `bytes`/`bytearray` 并解析（上游只接受 str）、异常捕获放宽到 `ValueError`（含 UnicodeDecodeError/JSONDecodeError）。方向为更宽容、不改变合法输入的结果，保留并在此登记，不回退逐字照抄。
+- **附带**：`WriteResult.graph_entries` 声明 `int` 但实际赋 list 的类型错误已修正为 `len(entry_ids)`；ADR-026/027 标题同行已拆分（027 在前、026 在后，与正文顺序一致）。

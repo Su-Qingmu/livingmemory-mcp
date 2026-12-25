@@ -244,7 +244,12 @@ class HybridRetriever:
             return self._search_route(
                 "向量",
                 self.vector_retriever.search(
-                    ctx, query, candidate_k, space_ids, persona_id
+                    ctx,
+                    query,
+                    candidate_k,
+                    space_ids,
+                    persona_id,
+                    statuses=statuses,
                 ),
             )
 

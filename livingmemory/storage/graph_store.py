@@ -106,24 +106,70 @@ async def _insert(store: Any, conn: Any, sql: str, params: Sequence[Any]) -> int
     return int(rowid or 0)
 
 
+def _normalize_scopes(
+    space_ids: Sequence[str] | str | None,
+) -> list[str] | None:
+    """Upstream ``normalize_memory_scopes``: strip, drop blanks, dedupe.
+
+    A bare string is one scope (never iterated per character); an empty
+    result means "no scope filter" (None), exactly like upstream.
+    """
+    if space_ids is None:
+        return None
+    if isinstance(space_ids, str):
+        values = [space_ids.strip()] if space_ids.strip() else []
+    else:
+        values = [str(value).strip() for value in space_ids if value]
+    unique = list(dict.fromkeys(value for value in values if value))
+    return unique or None
+
+
 def _scope_clause(
-    column: str, space_ids: Sequence[str] | None
+    column: str, space_ids: Sequence[str] | str | None
 ) -> tuple[str, list[Any]]:
     """Scope predicate for the graph entry scope column.
 
-    Mirrors the upstream ``memory_scope_sql`` semantics exactly: no scope
-    filter produces no predicate, one scope produces equality, several scopes
-    produce an IN list.
+    Mirrors the upstream ``memory_scope_sql`` semantics exactly (including
+    its normalize step): no scope filter produces no predicate, one scope
+    produces equality, several scopes produce an IN list.
     """
-    if not space_ids:
-        return "", []
-    values = [str(value) for value in space_ids if str(value)]
+    values = _normalize_scopes(space_ids)
     if not values:
         return "", []
     if len(values) == 1:
         return f"{column} = ?", values
     placeholders = ",".join("?" for _ in values)
     return f"{column} IN ({placeholders})", values
+
+
+def _normalize_statuses(statuses: Sequence[str] | None) -> tuple[str, ...]:
+    """Visible document statuses; the archive口径 shared by every route.
+
+    Default is ``("active",)`` (archived/superseded/deleted excluded);
+    ``include_superseded`` widens it to ``("active", "superseded")`` in the
+    engine and that same tuple reaches the BM25, vector and graph routes.
+    """
+    if not statuses:
+        return ("active",)
+    values = tuple(dict.fromkeys(str(value) for value in statuses if str(value)))
+    return values or ("active",)
+
+
+def _status_exclusion(
+    column: str, statuses: Sequence[str] | None
+) -> tuple[str, list[Any]]:
+    """Exclude rows whose source document status is not visible.
+
+    Rows without a source document are retained (the NOT IN sub-select only
+    matches existing documents), exactly like upstream.
+    """
+    visible = _normalize_statuses(statuses)
+    placeholders = ",".join("?" for _ in visible)
+    clause = (
+        f"{column} NOT IN (SELECT id FROM documents "
+        f"WHERE status NOT IN ({placeholders}))"
+    )
+    return clause, list(visible)
 
 
 async def _documents_table_exists(store: Any, conn: Any) -> bool:
@@ -136,32 +182,114 @@ async def _documents_table_exists(store: Any, conn: Any) -> bool:
     return row is not None
 
 
-async def _archived_memory_exclusion(store: Any, conn: Any, column: str) -> str | None:
-    """Exclude entries whose source memory is not active.
-
-    Entries without a source row are retained (the NOT IN sub-select only
-    matches existing documents), exactly like upstream.
-    """
+async def _archived_memory_exclusion(
+    store: Any,
+    conn: Any,
+    column: str,
+    statuses: Sequence[str] | None = ("active",),
+) -> tuple[str, list[Any]] | None:
+    """Exclude entries whose source memory status is not visible."""
     if not await _documents_table_exists(store, conn):
         return None
-    return f"{column} NOT IN (SELECT id FROM documents WHERE status <> 'active')"
+    return _status_exclusion(column, statuses)
 
 
-# A node is only a valid expansion source when none of its linked entries
-# points at a non-active memory.  The upstream statement picks between two
-# equivalent formulations depending on the archive size and the link count;
-# both implement the same predicate, so the standalone service keeps the
-# single readable form (same rows, same order).
-_NODE_ARCHIVE_FILTER_SQL = """
-    AND NOT EXISTS (
+def _node_visibility_filter(
+    *,
+    space_ids: Sequence[str] | str | None,
+    persona_id: str | None,
+    statuses: Sequence[str] | None,
+    has_documents: bool,
+) -> tuple[str, list[Any]]:
+    """Structural visibility for node matching (cross-space fix).
+
+    A node is visible when at least one linked entry is in scope (space /
+    persona) and points at a visible-status memory -- so a node shared by
+    an archived and an active memory stays reachable through the active
+    one.  A node with no linked entries at all (legacy orphan) is kept
+    only when no scope/persona filter is set, since its scope is unknown.
+    """
+    scope_clause, params = _scope_clause("ge.session_id", space_ids)
+    conditions: list[str] = []
+    if scope_clause:
+        conditions.append(scope_clause)
+    if persona_id is not None:
+        conditions.append("ge.persona_id = ?")
+        params.append(persona_id)
+    if has_documents:
+        status_clause, status_params = _status_exclusion(
+            "ge.source_memory_id", statuses
+        )
+        conditions.append(status_clause)
+        params.extend(status_params)
+    where = f" AND {' AND '.join(conditions)}" if conditions else ""
+    orphan = ""
+    if not scope_clause and persona_id is None:
+        orphan = """
+        OR NOT EXISTS (
+            SELECT 1 FROM graph_entry_nodes gen2
+            WHERE gen2.node_id = graph_nodes.id
+        )"""
+    sql = f"""
+    AND (EXISTS (
         SELECT 1 FROM graph_entry_nodes gen
         JOIN graph_entries ge ON ge.id = gen.entry_id
-        WHERE gen.node_id = graph_nodes.id
-          AND ge.source_memory_id IN (
-              SELECT id FROM documents WHERE status <> 'active'
-          )
-    )
-"""
+        WHERE gen.node_id = graph_nodes.id{where}
+    ){orphan})
+    """
+    return sql, params
+
+
+def _edge_visibility_filter(
+    alias: str,
+    *,
+    space_ids: Sequence[str] | str | None,
+    persona_id: str | None,
+    statuses: Sequence[str] | None,
+    has_documents: bool,
+) -> tuple[str, list[Any]]:
+    """Structural visibility for one graph_edges row (neighbour traversal).
+
+    An edge is visible when its source document has a visible status
+    (missing document rows are retained, like entries) and -- when a
+    scope/persona filter is set -- some linked entry proves the edge
+    belongs to that scope/persona, or the source document itself is in
+    one of the spaces.  Edges with no scope evidence are excluded under
+    a scope filter, so another space's edge cannot act as a bridge.
+    """
+    conditions: list[str] = []
+    params: list[Any] = []
+    if has_documents:
+        status_clause, status_params = _status_exclusion(
+            f"{alias}.source_memory_id", statuses
+        )
+        conditions.append(status_clause)
+        params.extend(status_params)
+    scope_clause, scope_params = _scope_clause("ge.session_id", space_ids)
+    if scope_clause or persona_id is not None:
+        entry_conditions: list[str] = []
+        if scope_clause:
+            entry_conditions.append(scope_clause)
+            params.extend(scope_params)
+        if persona_id is not None:
+            entry_conditions.append("ge.persona_id = ?")
+            params.append(persona_id)
+        proof = (
+            "EXISTS (SELECT 1 FROM graph_entries ge "
+            f"WHERE ge.edge_id = {alias}.id "
+            f"AND {' AND '.join(entry_conditions)})"
+        )
+        if scope_clause and has_documents and persona_id is None:
+            doc_scope, doc_params = _scope_clause("d.space_id", space_ids)
+            proof = (
+                f"({proof} OR EXISTS (SELECT 1 FROM documents d "
+                f"WHERE d.id = {alias}.source_memory_id AND {doc_scope}))"
+            )
+            params.extend(doc_params)
+        conditions.append(proof)
+    if not conditions:
+        return "", []
+    return " AND " + " AND ".join(conditions), params
 
 
 # ---------------------------------------------------------------------------
@@ -614,14 +742,33 @@ def _hub_penalty(degree: int) -> float:
 
 
 async def _node_hub_factors(
-    store: Any, conn: Any, node_ids: Sequence[int]
+    store: Any,
+    conn: Any,
+    node_ids: Sequence[int],
+    *,
+    space_ids: Sequence[str] | str | None = None,
+    persona_id: str | None = None,
+    statuses: Sequence[str] | None = ("active",),
 ) -> dict[int, float]:
-    """Return normalized 1/(1+log1p(degree)) factors for expansion nodes."""
+    """Normalized 1/(1+log1p(degree)) factors for expansion nodes.
+
+    Degree counts only edges visible under the same scope/persona/status
+    filter as the traversal itself, so another space's edges cannot
+    inflate (or deflate) a node's hub penalty.
+    """
     unique_ids = sorted({int(node_id) for node_id in node_ids})
     # A single factor always normalizes to one.
     if len(unique_ids) <= 1:
         return dict.fromkeys(unique_ids, 1.0)
     placeholders = ",".join("?" * len(unique_ids))
+    has_documents = await _documents_table_exists(store, conn)
+    edge_filter, edge_params = _edge_visibility_filter(
+        "graph_edges",
+        space_ids=space_ids,
+        persona_id=persona_id,
+        statuses=statuses,
+        has_documents=has_documents,
+    )
     rows = await store._fetchall(
         conn,
         f"""
@@ -629,13 +776,15 @@ async def _node_hub_factors(
         FROM (
             SELECT source_node_id AS node_id FROM graph_edges
             WHERE status = 'active' AND source_node_id IN ({placeholders})
+            {edge_filter}
             UNION ALL
             SELECT target_node_id AS node_id FROM graph_edges
             WHERE status = 'active' AND target_node_id IN ({placeholders})
+            {edge_filter}
         )
         GROUP BY node_id
         """,
-        (*unique_ids, *unique_ids),
+        (*unique_ids, *edge_params, *unique_ids, *edge_params),
     )
     degrees = {int(row[0]): int(row[1]) for row in rows}
     raw = {node_id: _hub_penalty(degrees.get(node_id, 0)) for node_id in unique_ids}
@@ -648,8 +797,9 @@ async def search_entries_by_fts(
     fts_query: str,
     *,
     limit: int,
-    space_ids: Sequence[str] | None = None,
+    space_ids: Sequence[str] | str | None = None,
     persona_id: str | None = None,
+    statuses: Sequence[str] | None = ("active",),
     tx: Any = None,
 ) -> list[dict[str, Any]]:
     """Search graph entries through the FTS table."""
@@ -665,10 +815,12 @@ async def search_entries_by_fts(
 
     conn = _read_conn(store, tx)
     archived_exclusion = await _archived_memory_exclusion(
-        store, conn, "ge.source_memory_id"
+        store, conn, "ge.source_memory_id", statuses
     )
     if archived_exclusion is not None:
-        filters.append(archived_exclusion)
+        clause, clause_params = archived_exclusion
+        filters.append(clause)
+        params.extend(clause_params)
     where_clause = f"AND {' AND '.join(filters)}" if filters else ""
 
     rows = await store._fetchall(
@@ -716,9 +868,17 @@ async def search_node_ids_by_tokens(
     tokens: Sequence[str],
     *,
     limit: int,
+    space_ids: Sequence[str] | str | None = None,
+    persona_id: str | None = None,
+    statuses: Sequence[str] | None = ("active",),
     tx: Any = None,
 ) -> list[int]:
-    """Retrieve ordered node IDs for expansion without loading display metadata."""
+    """Retrieve ordered node IDs for expansion without loading display metadata.
+
+    Node matching is scope/persona/status filtered at the structural
+    layer: a node only linked from another space (or only from
+    archived/superseded memories) does not match.
+    """
     normalized_tokens = list(
         dict.fromkeys(token.strip() for token in tokens if token and token.strip())
     )
@@ -726,8 +886,11 @@ async def search_node_ids_by_tokens(
         return []
 
     conn = _read_conn(store, tx)
-    archived_filter = (
-        _NODE_ARCHIVE_FILTER_SQL if await _documents_table_exists(store, conn) else ""
+    visibility, visibility_params = _node_visibility_filter(
+        space_ids=space_ids,
+        persona_id=persona_id,
+        statuses=statuses,
+        has_documents=await _documents_table_exists(store, conn),
     )
     single_batch = len(normalized_tokens) <= _NODE_TOKEN_QUERY_BATCH_SIZE
     rows_by_id: dict[int, tuple] = {}
@@ -742,11 +905,11 @@ async def search_node_ids_by_tokens(
             conn,
             f"""
             SELECT id, node_key, canonical_value FROM graph_nodes
-            WHERE ({" OR ".join(clauses)}) {archived_filter}
+            WHERE ({" OR ".join(clauses)}) {visibility}
             ORDER BY LENGTH(canonical_value) ASC, node_key ASC
             LIMIT ?
             """,
-            (*params, int(limit)),
+            (*params, *visibility_params, int(limit)),
         )
         if single_batch:
             return [int(row[0]) for row in rows]
@@ -765,8 +928,9 @@ async def entries_for_node_ids(
     node_ids: Sequence[int],
     *,
     limit: int,
-    space_ids: Sequence[str] | None = None,
+    space_ids: Sequence[str] | str | None = None,
     persona_id: str | None = None,
+    statuses: Sequence[str] | None = ("active",),
     tx: Any = None,
 ) -> list[dict[str, Any]]:
     """Expand one hop from matched nodes to their linked entries."""
@@ -787,13 +951,22 @@ async def entries_for_node_ids(
 
     conn = _read_conn(store, tx)
     archived_exclusion = await _archived_memory_exclusion(
-        store, conn, "ge.source_memory_id"
+        store, conn, "ge.source_memory_id", statuses
     )
     if archived_exclusion is not None:
-        filters.append(archived_exclusion)
+        clause, clause_params = archived_exclusion
+        filters.append(clause)
+        params.extend(clause_params)
     where_clause = f"AND {' AND '.join(filters)}" if filters else ""
 
-    factors = await _node_hub_factors(store, conn, node_ids)
+    factors = await _node_hub_factors(
+        store,
+        conn,
+        node_ids,
+        space_ids=space_ids,
+        persona_id=persona_id,
+        statuses=statuses,
+    )
     # Keep the node index first even when many entries share a persona.
     rows = await store._fetchall(
         conn,
@@ -852,9 +1025,18 @@ async def neighbor_node_ids(
     node_ids: Sequence[int],
     *,
     limit: int,
+    space_ids: Sequence[str] | str | None = None,
+    persona_id: str | None = None,
+    statuses: Sequence[str] | None = ("active",),
     tx: Any = None,
 ) -> list[int]:
-    """Return graph nodes adjacent to the given nodes through active edges."""
+    """Return graph nodes adjacent to the given nodes through active edges.
+
+    Traversal is scope/persona/status filtered: an edge owned by another
+    space, another persona, or an archived/superseded memory (unless
+    ``statuses`` includes it) is not traversed, so it cannot act as a
+    bridge into this scope.
+    """
     if not node_ids:
         return []
 
@@ -863,6 +1045,13 @@ async def neighbor_node_ids(
     limit = max(1, min(int(limit), 500))
 
     conn = _read_conn(store, tx)
+    edge_filter, edge_params = _edge_visibility_filter(
+        "graph_edges",
+        space_ids=space_ids,
+        persona_id=persona_id,
+        statuses=statuses,
+        has_documents=await _documents_table_exists(store, conn),
+    )
     rows = await store._fetchall(
         conn,
         f"""
@@ -873,12 +1062,12 @@ async def neighbor_node_ids(
                 SELECT target_node_id AS neighbor_id, weight AS edge_weight
                 FROM graph_edges
                 WHERE source_node_id IN ({placeholders})
-                  AND status = 'active'
+                  AND status = 'active'{edge_filter}
                 UNION ALL
                 SELECT source_node_id AS neighbor_id, weight AS edge_weight
                 FROM graph_edges
                 WHERE target_node_id IN ({placeholders})
-                  AND status = 'active'
+                  AND status = 'active'{edge_filter}
             )
             WHERE neighbor_id NOT IN ({placeholders})
             GROUP BY neighbor_id
@@ -889,12 +1078,21 @@ async def neighbor_node_ids(
         """,
         (
             *normalized_ids,
+            *edge_params,
             *normalized_ids,
+            *edge_params,
             *normalized_ids,
             max(1, limit) * _EXPANSION_OVERFETCH,
         ),
     )
-    factors = await _node_hub_factors(store, conn, [int(row[0]) for row in rows])
+    factors = await _node_hub_factors(
+        store,
+        conn,
+        [int(row[0]) for row in rows],
+        space_ids=space_ids,
+        persona_id=persona_id,
+        statuses=statuses,
+    )
 
     # Rank by edge weight * hub penalty, tie-breaking on stable node_key
     # rather than physical node id so neighbor selection is order-independent.

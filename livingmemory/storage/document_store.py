@@ -943,7 +943,7 @@ class SQLiteDocumentStore:
             _validate_column_value(key, value)
             assignments.append(f"{key} = ?")
             params.append(value)
-        merge_metadata = "metadata" in fields
+        merge_metadata = "metadata" in fields or "status" in fields
         processed: str | None = None
         if "text" in fields:
             processed = await asyncio.to_thread(self._preprocess, str(fields["text"]))
@@ -955,7 +955,18 @@ class SQLiteDocumentStore:
             if row is None:
                 return False
             if merge_metadata:
-                merged = {**_parse_metadata(row[0]), **fields["metadata"]}
+                merged = {
+                    **_parse_metadata(row[0]),
+                    **(fields.get("metadata") or {}),
+                }
+                # metadata.status mirrors the physical column so the two
+                # can never disagree (independent-review C4).  A valid
+                # metadata-only status likewise drives the column.
+                if "status" in fields:
+                    merged["status"] = fields["status"]
+                elif merged.get("status") in VALID_STATUSES:
+                    assignments.append("status = ?")
+                    params.append(merged["status"])
                 assignments.append("metadata = ?")
                 params.append(json.dumps(merged, ensure_ascii=False))
             if not assignments:
@@ -1040,10 +1051,20 @@ class SQLiteDocumentStore:
                     conn, "DELETE FROM documents WHERE id = ?", (memory_id,)
                 )
                 return affected > 0
+            row = await self._fetchone(
+                conn, "SELECT metadata FROM documents WHERE id = ?", (memory_id,)
+            )
+            merged = {**_parse_metadata(row[0] if row else None), "status": "deleted"}
             affected = await self._execute_rowcount(
                 conn,
-                "UPDATE documents SET status = ?, updated_at = ? WHERE id = ?",
-                ("deleted", time.time(), memory_id),
+                "UPDATE documents SET status = ?, updated_at = ?, metadata = ? "
+                "WHERE id = ?",
+                (
+                    "deleted",
+                    time.time(),
+                    json.dumps(merged, ensure_ascii=False),
+                    memory_id,
+                ),
             )
             if affected:
                 await self._execute(
@@ -1792,6 +1813,7 @@ class SQLiteDocumentStore:
         limit: int = 10,
         space_ids: Sequence[str] | None = None,
         persona_id: str | None = None,
+        statuses: Sequence[str] = ("active",),
         tx: TxHandle | None = None,
     ) -> list[dict[str, Any]]:
         """Search the graph entry FTS index (ADR-027)."""
@@ -1802,6 +1824,7 @@ class SQLiteDocumentStore:
             limit=limit,
             space_ids=space_ids,
             persona_id=persona_id,
+            statuses=statuses,
             tx=tx,
         )
 
@@ -1810,12 +1833,21 @@ class SQLiteDocumentStore:
         tokens: Sequence[str],
         *,
         limit: int = 20,
+        space_ids: Sequence[str] | None = None,
+        persona_id: str | None = None,
+        statuses: Sequence[str] = ("active",),
         tx: TxHandle | None = None,
     ) -> list[int]:
         """Node ids matching the given tokens (ADR-027)."""
         self._ensure_open()
         return await _graph_store.search_node_ids_by_tokens(
-            self, tokens, limit=limit, tx=tx
+            self,
+            tokens,
+            limit=limit,
+            space_ids=space_ids,
+            persona_id=persona_id,
+            statuses=statuses,
+            tx=tx,
         )
 
     async def list_graph_entries_for_nodes(
@@ -1825,6 +1857,7 @@ class SQLiteDocumentStore:
         limit: int = 20,
         space_ids: Sequence[str] | None = None,
         persona_id: str | None = None,
+        statuses: Sequence[str] = ("active",),
         tx: TxHandle | None = None,
     ) -> list[dict[str, Any]]:
         """Entries linked to the given nodes (ADR-027)."""
@@ -1835,6 +1868,7 @@ class SQLiteDocumentStore:
             limit=limit,
             space_ids=space_ids,
             persona_id=persona_id,
+            statuses=statuses,
             tx=tx,
         )
 
@@ -1843,11 +1877,22 @@ class SQLiteDocumentStore:
         node_ids: Sequence[int],
         *,
         limit: int = 20,
+        space_ids: Sequence[str] | None = None,
+        persona_id: str | None = None,
+        statuses: Sequence[str] = ("active",),
         tx: TxHandle | None = None,
     ) -> list[int]:
-        """Adjacent node ids through active edges (ADR-027)."""
+        """Adjacent node ids through visible edges (ADR-027)."""
         self._ensure_open()
-        return await _graph_store.neighbor_node_ids(self, node_ids, limit=limit, tx=tx)
+        return await _graph_store.neighbor_node_ids(
+            self,
+            node_ids,
+            limit=limit,
+            space_ids=space_ids,
+            persona_id=persona_id,
+            statuses=statuses,
+            tx=tx,
+        )
 
     async def graph_stats(self, *, tx: TxHandle | None = None) -> dict[str, int]:
         """Counts of graph nodes / edges / entries (ADR-027)."""

@@ -441,13 +441,16 @@ class DocumentStore(Protocol):
         limit: int = 10,
         space_ids: Sequence[str] | None = None,
         persona_id: str | None = None,
+        statuses: Sequence[str] = ("active",),
         tx: TxHandle | None = None,
     ) -> list[dict[str, Any]]:
         """Search the graph entry FTS index.
 
         The scope filter is applied in SQL before LIMIT so other spaces
         cannot crowd out the candidates.  `fts_query` is already tokenised by
-        the retrieval layer; this port does not tokenise.
+        the retrieval layer; this port does not tokenise.  `statuses` is the
+        visible-status口径 shared by every route (default active only;
+        include_superseded widens it in the engine).
         """
         ...
 
@@ -456,9 +459,16 @@ class DocumentStore(Protocol):
         tokens: Sequence[str],
         *,
         limit: int = 20,
+        space_ids: Sequence[str] | None = None,
+        persona_id: str | None = None,
+        statuses: Sequence[str] = ("active",),
         tx: TxHandle | None = None,
     ) -> list[int]:
-        """Node ids whose canonical value matches one of the tokens."""
+        """Node ids whose canonical value matches one of the tokens.
+
+        Structural scope/persona/status filtering: a node only linked
+        from another space/persona or a non-visible memory does not match.
+        """
         ...
 
     async def list_graph_entries_for_nodes(
@@ -468,6 +478,7 @@ class DocumentStore(Protocol):
         limit: int = 20,
         space_ids: Sequence[str] | None = None,
         persona_id: str | None = None,
+        statuses: Sequence[str] = ("active",),
         tx: TxHandle | None = None,
     ) -> list[dict[str, Any]]:
         """Entries linked to the given nodes (one hop expansion)."""
@@ -478,9 +489,12 @@ class DocumentStore(Protocol):
         node_ids: Sequence[int],
         *,
         limit: int = 20,
+        space_ids: Sequence[str] | None = None,
+        persona_id: str | None = None,
+        statuses: Sequence[str] = ("active",),
         tx: TxHandle | None = None,
     ) -> list[int]:
-        """Nodes adjacent to the given nodes through active edges."""
+        """Nodes adjacent through visible edges (scope/persona/status)."""
         ...
 
     async def graph_stats(self, *, tx: TxHandle | None = None) -> dict[str, int]:

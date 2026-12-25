@@ -77,6 +77,7 @@ class GraphKeywordRetriever:
         persona_id: str | None = None,
         *,
         stages: dict[str, dict[str, Any]] | None = None,
+        statuses: tuple[str, ...] = ("active",),
     ) -> list[GraphKeywordResult]:
         """Search the graph route with keyword matching."""
         if not query or not query.strip():
@@ -110,7 +111,7 @@ class GraphKeywordRetriever:
         # document route uses so a fallback tokenizer does not OR every
         # character of a phrase (W2a convention, ADR-025).
         if self.text_processor.tokenizer == "builtin":
-            singles = {w for w in _CJK_RUN.findall(query) if len(w) == 1}
+            singles = {c for w in _CJK_RUN.findall(query) if len(w) <= 2 for c in w}
             fts_terms = [
                 term
                 for term in fts_terms
@@ -130,6 +131,7 @@ class GraphKeywordRetriever:
                     limit=max(limit * 3, 12),
                     space_ids=space_ids,
                     persona_id=persona_id,
+                    statuses=statuses,
                 ),
             )
         except Exception as exc:
@@ -140,7 +142,13 @@ class GraphKeywordRetriever:
             direct_hits = []
         matched_node_ids = await measure(
             "nodes",
-            self.store.search_graph_node_ids(tokens, limit=max(limit * 3, 12)),
+            self.store.search_graph_node_ids(
+                tokens,
+                limit=max(limit * 3, 12),
+                space_ids=space_ids,
+                persona_id=persona_id,
+                statuses=statuses,
+            ),
         )
         expansion_limit = max(self.expansion_limit, limit * 3)
         expansion_hits = await measure(
@@ -158,7 +166,11 @@ class GraphKeywordRetriever:
             first_hop_node_ids = await measure(
                 "neighbors",
                 self.store.list_graph_neighbor_node_ids(
-                    matched_node_ids, limit=expansion_limit
+                    matched_node_ids,
+                    limit=expansion_limit,
+                    space_ids=space_ids,
+                    persona_id=persona_id,
+                    statuses=statuses,
                 ),
             )
             edge_neighbor_hits = await measure(
@@ -168,6 +180,7 @@ class GraphKeywordRetriever:
                     limit=expansion_limit,
                     space_ids=space_ids,
                     persona_id=persona_id,
+                    statuses=statuses,
                 ),
             )
 
@@ -175,7 +188,11 @@ class GraphKeywordRetriever:
                 second_hop_node_ids = await measure(
                     "second_hop",
                     self.store.list_graph_neighbor_node_ids(
-                        first_hop_node_ids, limit=expansion_limit
+                        first_hop_node_ids,
+                        limit=expansion_limit,
+                        space_ids=space_ids,
+                        persona_id=persona_id,
+                        statuses=statuses,
                     ),
                 )
                 excluded_node_ids = set(matched_node_ids)
@@ -191,6 +208,7 @@ class GraphKeywordRetriever:
                         limit=expansion_limit,
                         space_ids=space_ids,
                         persona_id=persona_id,
+                        statuses=statuses,
                     ),
                 )
 

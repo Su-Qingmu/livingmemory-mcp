@@ -56,6 +56,7 @@ class VectorRoute:
         limit: int = 50,
         space_ids: tuple[str, ...] | None = None,
         persona_id: str | None = None,
+        statuses: tuple[str, ...] = ("active",),
     ) -> list[VectorResult]:
         """Run the vector route.
 
@@ -79,6 +80,8 @@ class VectorRoute:
             if spaces is not None and doc.space_id not in spaces:
                 continue
             if persona_id is not None and doc.persona_id != persona_id:
+                continue
+            if doc.status not in statuses:
                 continue
             results.append(
                 VectorResult(

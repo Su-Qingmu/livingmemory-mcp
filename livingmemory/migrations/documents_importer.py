@@ -217,15 +217,26 @@ def convert_row(row: LegacyDocumentRow) -> ConversionResult:
         doc_id = f"legacy-{row.id:d}"
 
     # -- status / dual-temporal semantics -------------------------------------
-    status: str | None = status_raw if status_raw in _VALID_STATUSES else None
-    if status_raw is not None and status_raw not in _VALID_STATUSES:
-        leftover["status"] = status_raw
-    if status is None:
-        status = (
-            "superseded"
-            if (superseded_at is not None or superseded_by is not None)
-            else "active"
-        )
+    # Upstream visibility is COALESCE(json_extract(metadata,'$.status'),
+    # 'active') = 'active' (independent-review C4):
+    # * a valid status promotes to the physical column as-is;
+    # * an unknown/illegal status was EXCLUDED upstream, so it must not
+    #   be inferred active -- it maps to "archived" (retained, not
+    #   recalled) and the original value is preserved as legacy_status;
+    # * a missing/null status was 'active' upstream EVEN with supersede
+    #   markers (superseded_by/at stay as columns/tx_to, but the row
+    #   remains recallable exactly like upstream).
+    if "status" in metadata and metadata["status"] is None:
+        leftover.pop("status", None)
+        status = "active"
+    elif status_raw in _VALID_STATUSES:
+        status = status_raw
+    elif "status" in metadata:
+        status = "archived"
+        leftover.pop("status", None)
+        leftover["legacy_status"] = metadata["status"]
+    else:
+        status = "active"
 
     doc = MemoryDoc(
         doc_id=doc_id,

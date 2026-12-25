@@ -39,24 +39,36 @@ def is_single_han(query: str) -> bool:
     return len(term) == 1 and _CJK_RUN.fullmatch(term) is not None
 
 
-def with_cjk_bigrams(tokens: list[str], text: str) -> list[str]:
-    """在分词结果后追加中文连续段的字符二元组。
+_ALNUM_RUN = re.compile(r"[A-Za-z0-9]+")
 
-    短查询与专有名词（店名/人名/型号）经常被 jieba 切得与索引侧不一致，
-    字符二元组能补上这种细粒度匹配；英文与数字段不加，避免引入噪声。
+
+def with_cjk_bigrams(tokens: list[str], text: str) -> list[str]:
+    """在分词结果后追加细粒度匹配词元（与 kernel 索引侧同口径，C5 修复）。
+
+    追加中文二字组、中文单字（停用词除外，使「北京」能命中
+    「北边和京城」）与英文/数字连续段（使 ``hello`` 能命中
+    ``hello-world``，清洗会把后者粘成 ``helloworld``）。
 
     Args:
         tokens: jieba 分词结果
         text: 原始文本
 
     Returns:
-        追加二元组后的词元列表（去重保序）
+        追加细粒度词元后的列表（去重保序）
     """
     merged = dict.fromkeys(tokens)
-    for match in _CJK_RUN.finditer(str(text or "")):
+    raw = str(text or "")
+    for match in _CJK_RUN.finditer(raw):
         run = match.group(0)
+        for char in run:
+            if char not in TextProcessor.DEFAULT_STOPWORDS:
+                merged[char] = None
         for i in range(len(run) - 1):
             merged[run[i : i + 2]] = None
+    for match in _ALNUM_RUN.finditer(raw):
+        part = match.group(0)
+        if len(part) >= 2:
+            merged[part] = None
     return list(merged)
 
 
@@ -137,7 +149,7 @@ class BM25Retriever:
         # The built-in tokenizer emits every character. Keep standalone Han
         # terms, but avoid OR-ing each character of a longer phrase.
         if self.text_processor.tokenizer == "builtin":
-            singles = {w for w in _CJK_RUN.findall(query) if len(w) == 1}
+            singles = {c for w in _CJK_RUN.findall(query) if len(w) <= 2 for c in w}
             tokens = [
                 t
                 for t in tokens

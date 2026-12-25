@@ -34,17 +34,34 @@ _CN_PUNCT_TABLE = str.maketrans(
 _CJK_RUN = re.compile(r"[\u4e00-\u9fff]+")
 
 
-def with_cjk_bigrams(tokens: list[str], text: str) -> list[str]:
-    """在分词结果后追加中文连续段的字符二元组。
+_ALNUM_RUN = re.compile(r"[A-Za-z0-9]+")
 
-    短查询与专有名词（店名/人名/型号）经常被 jieba 切得与索引侧不一致，
-    字符二元组能补上这种细粒度匹配；英文与数字段不加，避免引入噪声。
+
+def with_cjk_bigrams(tokens: list[str], text: str) -> list[str]:
+    """在分词结果后追加细粒度匹配词元（索引侧与查询侧同口径）。
+
+    追加三类词元（独立复审 C5 修复）：
+    * 中文连续段的相邻二字组（原有行为）；
+    * 中文单字（停用词除外）：使两字查询「北京」能命中只含
+      「北边和京城」的文本（查询侧同样展开出单字 OR 匹配），
+      单字查询也能命中复合词内部；
+    * 英文/数字连续段本身：清洗会把 ``hello-world`` 粘成
+      ``helloworld``，补回 ``hello`` / ``world`` 后查 ``hello``
+      能命中。单字符 ASCII 段不补（与 tokenize 的过滤一致）。
     """
     merged = dict.fromkeys(tokens)
-    for match in _CJK_RUN.finditer(str(text or "")):
+    raw = str(text or "")
+    for match in _CJK_RUN.finditer(raw):
         run = match.group(0)
+        for char in run:
+            if char not in DEFAULT_STOPWORDS:
+                merged[char] = None
         for i in range(len(run) - 1):
             merged[run[i : i + 2]] = None
+    for match in _ALNUM_RUN.finditer(raw):
+        part = match.group(0)
+        if len(part) >= 2:
+            merged[part] = None
     return list(merged)
 
 

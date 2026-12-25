@@ -21,6 +21,18 @@ Algorithm fidelity notes:
 * upstream writes atoms / graph entries / source records only when the
   matching store is enabled.  W2a has no atom or graph store yet, so those
   parts are skipped exactly like upstream skips them when the store is None.
+
+Failure semantics (independent-review fix, ADR-027 revision):
+* input type errors (metadata shape, lone surrogates, non-JSON values)
+  raise InvalidRequestError before any transaction opens;
+* graph extraction runs OUTSIDE the write transaction (placeholder id,
+  rebound on insert), so a long text does not hold the write lock while
+  extracting; an extraction failure degrades to a document-only write
+  with ``graph_degraded`` marked in metadata + WriteResult, matching
+  upstream's "document still lands" availability;
+* forget is one transaction and re-calling it on a deleted row still
+  cleans residual atoms/graph/source, so a failed cleanup is retryable
+  instead of leaving the full-text summary behind forever.
 """
 
 from __future__ import annotations
@@ -45,6 +57,99 @@ from livingmemory.ports.errors import (
 from livingmemory.ports.types import MemoryDoc, MemoryPatch, MemoryWrite, WriteResult
 
 _IDEMPOTENCY_META_KEY = "_idempotency_fingerprint"
+
+_GRAPH_METADATA_STR_LISTS = ("topics", "key_facts", "participants")
+
+
+def _invalid(message: str) -> InvalidRequestError:
+    return InvalidRequestError(message)
+
+
+def _check_encodable(value: Any, label: str) -> None:
+    if isinstance(value, str):
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError as exc:
+            raise _invalid(f"{label} contains unencodable characters") from exc
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _check_encodable(key, label)
+            _check_encodable(item, label)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _check_encodable(item, label)
+
+
+def _check_json_value(value: Any, label: str) -> None:
+    try:
+        json.dumps(value, ensure_ascii=False, allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise _invalid(f"{label} must be JSON-serialisable") from exc
+    _check_encodable(value, label)
+
+
+def _check_str_list(value: Any, label: str) -> None:
+    if isinstance(value, str) or not isinstance(value, (list, tuple)):
+        raise _invalid(f"{label} must be a list of strings")
+    for item in value:
+        if not isinstance(item, str):
+            raise _invalid(f"{label} must be a list of strings")
+
+
+def _check_graph_metadata(metadata: dict[str, Any]) -> None:
+    """Type-check the metadata keys graph extraction consumes.
+
+    Without this, a wrong-typed value (e.g. ``topics: 123``) exploded
+    inside extraction as TypeError/AttributeError and surfaced as a 500
+    instead of the 400 it is.
+    """
+    for key in _GRAPH_METADATA_STR_LISTS:
+        if key in metadata and metadata[key] is not None:
+            _check_str_list(metadata[key], f"metadata.{key}")
+    if "canonical_summary" in metadata and metadata["canonical_summary"] is not None:
+        if not isinstance(metadata["canonical_summary"], str):
+            raise _invalid("metadata.canonical_summary must be a string")
+    identities = metadata.get("participant_identities")
+    if identities is not None:
+        if not isinstance(identities, (list, tuple)):
+            raise _invalid("metadata.participant_identities must be a list")
+        for item in identities:
+            if not isinstance(item, dict):
+                raise _invalid("metadata.participant_identities items must be dicts")
+            if item.get("aliases") is not None:
+                _check_str_list(
+                    item["aliases"], "metadata.participant_identities.aliases"
+                )
+    for key in ("session_id", "persona_id"):
+        if metadata.get(key) is not None and not isinstance(metadata[key], str):
+            raise _invalid(f"metadata.{key} must be a string or None")
+    if metadata.get("importance") is not None:
+        _as_float(metadata["importance"], "metadata.importance")
+
+
+def _as_float(value: Any, label: str) -> float:
+    if isinstance(value, bool):
+        raise _invalid(f"{label} must be a number")
+    try:
+        result = float(value)
+    except (TypeError, ValueError) as exc:
+        raise _invalid(f"{label} must be a number") from exc
+    if result != result or result in (float("inf"), float("-inf")):
+        raise _invalid(f"{label} must be a finite number")
+    return result
+
+
+def _validate_metadata(metadata: Any, label: str = "metadata") -> dict[str, Any]:
+    if metadata is None:
+        return {}
+    if not isinstance(metadata, dict):
+        raise _invalid(f"{label} must be a dict")
+    for key in metadata:
+        if not isinstance(key, str):
+            raise _invalid(f"{label} keys must be strings")
+    _check_json_value(metadata, label)
+    _check_graph_metadata(metadata)
+    return metadata
 
 
 class MemoryWriter:
@@ -153,10 +258,32 @@ class MemoryWriter:
         """
         if not isinstance(atom.text, str) or not atom.text.strip():
             raise InvalidRequestError("memory text must be a non-empty string")
+        _check_encodable(atom.text, "memory text")
+        _validate_metadata(atom.metadata)
+        _check_str_list(atom.topics, "topics")
+        _check_str_list(atom.key_facts, "key_facts")
+        for label, value in (
+            ("session_id", atom.session_id),
+            ("persona_id", atom.persona_id),
+            ("sentiment", atom.sentiment),
+        ):
+            if value is not None and not isinstance(value, str):
+                raise InvalidRequestError(f"{label} must be a string or None")
+        if atom.source is not None:
+            if not isinstance(atom.source, dict):
+                raise InvalidRequestError("source must be a dict or None")
+            _check_json_value(atom.source, "source")
+        self._validate_atoms(atom)
         space_id = ctx.resolve_write_space(atom.space_id)
-        importance = 0.5 if atom.importance is None else float(atom.importance)
+        importance = (
+            0.5 if atom.importance is None else _as_float(atom.importance, "importance")
+        )
         if not 0.0 <= importance <= 1.0:
             raise InvalidRequestError("importance must be within [0, 1]")
+        if atom.confidence is not None and not (
+            0.0 <= _as_float(atom.confidence, "confidence") <= 1.0
+        ):
+            raise InvalidRequestError("confidence must be within [0, 1]")
         if (
             atom.valid_from is not None
             and atom.valid_to is not None
@@ -165,6 +292,8 @@ class MemoryWriter:
             raise InvalidRequestError("valid_to must not be earlier than valid_from")
 
         key = idempotency_key or ctx.idempotency_key
+        if key is not None:
+            _check_encodable(str(key), "idempotency key")
         fingerprint = self._fingerprint(atom, space_id)
         now = time.time()
 
@@ -192,6 +321,13 @@ class MemoryWriter:
         if key:
             metadata[_IDEMPOTENCY_META_KEY] = fingerprint
             metadata["_idempotency_key"] = str(key)
+        # Extraction pre-check OUTSIDE the transaction: a failure here must
+        # not reject the document (upstream availability) and a long text
+        # must not hold the write lock while extracting.
+        prepared = self._prepare_atoms_for(atom, metadata, space_id, importance)
+        graph, graph_degraded = self._extract_graph(atom.text, metadata, atoms=prepared)
+        if graph_degraded:
+            metadata["graph_degraded"] = True
 
         doc = MemoryDoc(
             doc_id=doc_id,
@@ -221,14 +357,106 @@ class MemoryWriter:
             # + atoms + source record either all commit or all roll back
             # (ports-contract section 5).
             async with self.store.transaction() as handle:
-                result = await self._write_set(ctx, atom, doc, handle)
+                result = await self._write_set(
+                    ctx, atom, doc, handle, prepared, graph, graph_degraded
+                )
             vector_indexed = await self._index_vector(
                 result.memory_id, doc.text, enabled=bool(atom.index_vector)
             )
             return replace(result, vector_indexed=vector_indexed)
         # The caller owns the transaction: the vector step is skipped and the
         # caller must re-index afterwards (ports-contract section 5).
-        return await self._write_set(ctx, atom, doc, tx)
+        return await self._write_set(
+            ctx, atom, doc, tx, prepared, graph, graph_degraded
+        )
+
+    def _validate_atoms(self, atom: MemoryWrite) -> None:
+        if isinstance(atom.atoms, (str, dict)) or not isinstance(
+            atom.atoms, (list, tuple)
+        ):
+            raise InvalidRequestError("atoms must be a list of dicts")
+        for item in atom.atoms:
+            if not isinstance(item, dict):
+                raise InvalidRequestError("atoms must be a list of dicts")
+            _check_json_value(item, "atoms")
+            if item.get("content") is not None and not isinstance(item["content"], str):
+                raise InvalidRequestError("atom content must be a string")
+            if item.get("entities") is not None:
+                _check_str_list(item["entities"], "atom entities")
+            for key in ("importance", "confidence"):
+                if item.get(key) is not None:
+                    _as_float(item[key], f"atom {key}")
+            if item.get("metadata") is not None and not isinstance(
+                item["metadata"], dict
+            ):
+                raise InvalidRequestError("atom metadata must be a dict")
+
+    def _prepare_atoms_for(
+        self,
+        atom: MemoryWrite,
+        metadata: dict[str, Any],
+        space_id: str,
+        importance: float,
+    ) -> list[MemoryAtom]:
+        doc = MemoryDoc(
+            doc_id="",
+            text=atom.text,
+            created_at=0.0,
+            updated_at=0.0,
+            space_id=space_id,
+            persona_id=atom.persona_id,
+            session_id=atom.session_id,
+            importance=importance,
+            metadata=metadata,
+        )
+        return self._prepare_atoms(atom, doc)
+
+    def _extract_graph(
+        self,
+        text: str,
+        metadata: dict[str, Any],
+        *,
+        atoms: list[MemoryAtom] | None = None,
+    ) -> tuple[Any, bool]:
+        """Extract graph artifacts outside any transaction.
+
+        Returns ``(graph, degraded)``.  Extraction failure degrades to a
+        document-only write (graph=None, degraded=True) instead of
+        rejecting the document; input type errors were already mapped to
+        InvalidRequestError by validation before this point.
+        """
+        if self.graph_extractor is None:
+            return None, False
+        try:
+            graph = self.graph_extractor.extract(0, text, metadata, atoms=atoms or None)
+        except Exception as exc:
+            logger.warning(
+                f"[Write] 图谱抽取失败，降级为仅文档写入: {type(exc).__name__}: {exc}"
+            )
+            metadata["graph_error"] = type(exc).__name__
+            return None, True
+        return graph, False
+
+    @staticmethod
+    def _rebind_graph(graph: Any, memory_id: int, space_id: str | None) -> None:
+        """Bind a placeholder-id extraction to the real memory id.
+
+        Entry keys were hashed with the placeholder id; re-keying with
+        ``sha1(old_key|memory_id)`` keeps them deterministic and unique
+        per memory (the same derivation on update re-extraction yields
+        the same keys).  The entry scope column carries the space_id
+        (ADR-027).
+        """
+        for edge in graph.edges:
+            edge.source_memory_id = memory_id
+        for entry in graph.entries:
+            entry.source_memory_id = memory_id
+            entry.session_id = space_id
+            if isinstance(entry.metadata, dict):
+                entry.metadata["source_memory_id"] = memory_id
+            entry.entry_key = hashlib.sha1(
+                f"{entry.entry_key}|{memory_id}".encode()
+            ).hexdigest()
 
     async def _write_set(
         self,
@@ -236,27 +464,25 @@ class MemoryWriter:
         atom: MemoryWrite,
         doc: MemoryDoc,
         tx: TxHandle,
+        prepared: list[MemoryAtom],
+        graph: Any,
+        graph_degraded: bool,
     ) -> WriteResult:
         """Write the document row, its FTS row, the atoms and the source record."""
         memory_id = await self.store.upsert(doc, tx=tx)
         atoms_written = 0
-        prepared = self._prepare_atoms(atom, doc)
         if prepared:
             for item in prepared:
                 item.parent_memory_id = memory_id
             written = await self.store.insert_atoms(memory_id, prepared, tx=tx)
             atoms_written = len(written)
         graph_entries = 0
-        if self.graph_extractor is not None:
-            graph = self.graph_extractor.extract(
-                memory_id, doc.text, doc.metadata, atoms=prepared
-            )
-            # The graph entry scope column carries the space_id (ADR-027).
-            for entry in graph.entries:
-                entry.session_id = doc.space_id
-            graph_entries = await self.store.store_graph_structure(
+        if graph is not None:
+            self._rebind_graph(graph, memory_id, doc.space_id)
+            entry_ids = await self.store.store_graph_structure(
                 graph.nodes, graph.edges, graph.entries, tx=tx
             )
+            graph_entries = len(entry_ids)
         if atom.source:
             await self.store.upsert_memory_source(memory_id, [atom.source], tx=tx)
         return WriteResult(
@@ -266,6 +492,7 @@ class MemoryWriter:
             vector_indexed=False,
             atoms_written=atoms_written,
             graph_entries=graph_entries,
+            graph_degraded=graph_degraded,
         )
 
     @staticmethod
@@ -309,7 +536,15 @@ class MemoryWriter:
         *,
         tx: TxHandle | None = None,
     ) -> WriteResult:
-        """Partial update; the storage layer rebuilds the FTS row when text changes."""
+        """Partial update; text/metadata changes re-extract the graph.
+
+        The storage layer rebuilds the FTS row when text changes.  Graph
+        artifacts are deleted and re-extracted from the new text/metadata
+        in the same transaction, so the graph never silently serves the
+        old summary.  Extraction failure degrades like write(): the
+        document update lands, the stale graph is dropped, and the
+        degradation is marked in metadata + WriteResult.
+        """
         doc = await self.store.get(memory_id, tx=tx)
         if doc is None:
             raise NotFoundError(f"memory {memory_id} not found")
@@ -323,11 +558,12 @@ class MemoryWriter:
         if patch.text is not None:
             if not isinstance(patch.text, str) or not patch.text.strip():
                 raise InvalidRequestError("text must be a non-empty string")
+            _check_encodable(patch.text, "text")
             fields["text"] = patch.text
         if patch.importance is not None:
-            if not 0.0 <= float(patch.importance) <= 1.0:
+            if not 0.0 <= _as_float(patch.importance, "importance") <= 1.0:
                 raise InvalidRequestError("importance must be within [0, 1]")
-            fields["importance"] = float(patch.importance)
+            fields["importance"] = _as_float(patch.importance, "importance")
         if patch.status is not None:
             fields["status"] = patch.status
         if patch.valid_from is not None:
@@ -335,9 +571,15 @@ class MemoryWriter:
         if patch.valid_to is not None:
             fields["valid_to"] = patch.valid_to
         if patch.confidence is not None:
-            if not 0.0 <= float(patch.confidence) <= 1.0:
+            if not 0.0 <= _as_float(patch.confidence, "confidence") <= 1.0:
                 raise InvalidRequestError("confidence must be within [0, 1]")
-            fields["confidence"] = float(patch.confidence)
+            fields["confidence"] = _as_float(patch.confidence, "confidence")
+        if patch.topics is not None:
+            _check_str_list(patch.topics, "topics")
+        if patch.key_facts is not None:
+            _check_str_list(patch.key_facts, "key_facts")
+        if patch.metadata is not None:
+            _validate_metadata(patch.metadata, "patch metadata")
 
         metadata = dict(doc.metadata or {})
         metadata_changed = False
@@ -350,6 +592,31 @@ class MemoryWriter:
         if patch.key_facts is not None:
             metadata["key_facts"] = list(patch.key_facts)
             metadata_changed = True
+        if patch.status is not None:
+            # metadata.status mirrors the physical column (C4 consistency).
+            metadata["status"] = patch.status
+            metadata_changed = True
+
+        graph_relevant = (
+            patch.text is not None
+            or patch.topics is not None
+            or patch.key_facts is not None
+            or patch.metadata is not None
+        )
+        graph = None
+        graph_degraded = False
+        if graph_relevant and self.graph_extractor is not None:
+            new_text = patch.text if patch.text is not None else doc.text
+            # Validate the merged metadata extraction will consume.
+            _validate_metadata(metadata)
+            graph, graph_degraded = self._extract_graph(new_text, metadata)
+            if graph_degraded:
+                metadata["graph_degraded"] = True
+            else:
+                metadata.pop("graph_degraded", None)
+                metadata.pop("graph_error", None)
+            metadata_changed = True
+
         if metadata_changed:
             metadata["importance"] = fields.get(
                 "importance", metadata.get("importance", doc.importance)
@@ -365,7 +632,24 @@ class MemoryWriter:
                 action="updated",
             )
 
-        await self.store.update_fields(memory_id, fields, tx=tx)
+        async def _apply(handle: TxHandle) -> int:
+            await self.store.update_fields(memory_id, fields, tx=handle)
+            if not graph_relevant or self.graph_extractor is None:
+                return 0
+            await self.store.delete_graph_for_memory(memory_id, tx=handle)
+            if graph is None:
+                return 0
+            self._rebind_graph(graph, memory_id, doc.space_id)
+            entry_ids = await self.store.store_graph_structure(
+                graph.nodes, graph.edges, graph.entries, tx=handle
+            )
+            return len(entry_ids)
+
+        if tx is None:
+            async with self.store.transaction() as handle:
+                graph_entries = await _apply(handle)
+        else:
+            graph_entries = await _apply(tx)
         vector_indexed = False
         if patch.text is not None and tx is None:
             vector_indexed = await self._index_vector(
@@ -376,6 +660,8 @@ class MemoryWriter:
             doc_id=doc.doc_id,
             action="updated",
             vector_indexed=vector_indexed,
+            graph_entries=graph_entries,
+            graph_degraded=graph_degraded,
         )
 
     async def supersede(
@@ -417,10 +703,18 @@ class MemoryWriter:
         tx: TxHandle | None = None,
     ) -> int:
         """Soft archive; returns the number of rows changed."""
+        if tx is not None:
+            return await self._archive(ctx, memory_ids, tx)
+        async with self.store.transaction() as handle:
+            return await self._archive(ctx, memory_ids, handle)
+
+    async def _archive(
+        self, ctx: RequestContext, memory_ids: Sequence[int], tx: TxHandle
+    ) -> int:
         changed = 0
         for memory_id in memory_ids:
             doc = await self.store.get(memory_id, tx=tx)
-            if doc is None or doc.status == "archived":
+            if doc is None or doc.status in ("archived", "deleted"):
                 continue
             ctx.check_write(doc.space_id or "")
             await self.store.update_fields(memory_id, {"status": "archived"}, tx=tx)
@@ -435,18 +729,37 @@ class MemoryWriter:
         reason: str | None = None,
         tx: TxHandle | None = None,
     ) -> int:
-        """Soft delete; the storage layer drops the FTS row."""
+        """Soft delete plus atoms/graph/source cleanup, in ONE transaction.
+
+        Re-calling forget on an already-deleted row still cleans residual
+        atoms/graph/source: if an earlier cleanup failed partway (or a
+        legacy half-deleted row exists), the retry removes the residue
+        instead of skipping it forever.  Returns the number of memories
+        newly deleted or residually cleaned.
+        """
+        if tx is not None:
+            return await self._forget(ctx, memory_ids, tx)
+        async with self.store.transaction() as handle:
+            return await self._forget(ctx, memory_ids, handle)
+
+    async def _forget(
+        self, ctx: RequestContext, memory_ids: Sequence[int], tx: TxHandle
+    ) -> int:
         changed = 0
         for memory_id in memory_ids:
             doc = await self.store.get(memory_id, tx=tx)
-            if doc is None or doc.status == "deleted":
+            if doc is None:
                 continue
             ctx.check_write(doc.space_id or "")
-            await self.store.delete(memory_id, hard=False, tx=tx)
-            # upstream deletes the owned atoms together with the memory
-            await self.store.delete_atoms_by_parent(memory_id, tx=tx)
-            # the graph artifacts of that memory go with it (W2b2)
-            await self.store.delete_graph_for_memory(memory_id, tx=tx)
-            await self.store.delete_memory_source(memory_id, tx=tx)
-            changed += 1
+            newly_deleted = doc.status != "deleted"
+            if newly_deleted:
+                await self.store.delete(memory_id, hard=False, tx=tx)
+            # upstream deletes the owned atoms together with the memory;
+            # the graph artifacts and source record go with it too.  These
+            # run even for an already-deleted row (retry cleanup).
+            cleaned = await self.store.delete_atoms_by_parent(memory_id, tx=tx)
+            cleaned += await self.store.delete_graph_for_memory(memory_id, tx=tx)
+            cleaned += await self.store.delete_memory_source(memory_id, tx=tx)
+            if newly_deleted or cleaned:
+                changed += 1
         return changed

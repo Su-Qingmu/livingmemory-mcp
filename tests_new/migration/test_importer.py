@@ -102,7 +102,10 @@ def test_dual_temporal_inference():
     assert d.tx_from == parse_timestamp("2026-01-01 10:00:00")
     assert d.tx_to == 1760001000.0
     assert d.superseded_at == 1760001000.0
-    assert d.status == "superseded"  # inferred from supersede info
+    # C4: missing status was 'active' upstream even with supersede markers;
+    # superseded_by/at + tx_to are preserved but the row stays recallable.
+    assert d.status == "active"
+    assert d.superseded_by == 5
     assert d.valid_from is None and d.valid_to is None and d.observed_at is None
 
 

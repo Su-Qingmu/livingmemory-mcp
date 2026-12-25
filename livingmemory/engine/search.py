@@ -143,6 +143,10 @@ class MemorySearch:
                 "query must be a non-empty string for query routes"
             )
 
+        if spec.persona_id is not None and (
+            not isinstance(spec.persona_id, str) or not spec.persona_id.strip()
+        ):
+            raise InvalidRequestError("persona_id must be a non-empty string or None")
         spaces = ctx.resolve_read_spaces(spec.space_ids)
         if not spaces:
             raise PermissionDeniedError("caller has no readable space")
@@ -161,7 +165,7 @@ class MemorySearch:
                 spec.query,
                 k=spec.k,
                 space_ids=spaces,
-                persona_id=None,
+                persona_id=spec.persona_id,
                 diagnostics=diagnostics,
                 route_counts=route_counts,
                 statuses=statuses,
@@ -187,7 +191,7 @@ class MemorySearch:
                     spec.query,
                     limit=max(spec.k, spec.k * 3),
                     space_ids=spaces,
-                    persona_id=None,
+                    persona_id=spec.persona_id,
                     statuses=statuses,
                 )
                 route_counts["bm25"] = len(bm25_results)
@@ -213,6 +217,8 @@ class MemorySearch:
                         spec.query,
                         limit=max(spec.k, spec.k * 3),
                         space_ids=spaces,
+                        persona_id=spec.persona_id,
+                        statuses=statuses,
                     )
                     route_counts["vector"] = len(vector_results)
                     for item in vector_results:
@@ -234,8 +240,9 @@ class MemorySearch:
                 spec.query,
                 k=max(spec.k, spec.k * 3),
                 space_ids=spaces,
-                persona_id=None,
+                persona_id=spec.persona_id,
                 diagnostics=diagnostics,
+                statuses=statuses,
             )
             route_counts["graph"] = len(graph_results)
             for item in graph_results:
@@ -510,6 +517,7 @@ class MemoryRecall:
         cursor: str | None = None,
         budget_tokens: int | None = None,
         track_access: bool = True,
+        persona_id: str | None = None,
     ) -> SearchResult:
         """Rank memories relevant to `query`."""
         if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= 20:
@@ -524,6 +532,7 @@ class MemoryRecall:
             budget_tokens=budget_tokens,
             track_access=track_access,
             cursor=cursor,
+            persona_id=persona_id,
         )
         return await self.search.search(ctx, spec)
 

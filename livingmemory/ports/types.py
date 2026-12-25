@@ -219,6 +219,9 @@ class SearchSpec:
     time_range: TimeRange | None = None
     exclude_ids: tuple[int, ...] = ()
     include_superseded: bool = False
+    # Persona filter (independent-review fix): threaded to the BM25, vector
+    # and graph routes; None means no persona filtering.
+    persona_id: str | None = None
     include_atoms: bool = False
     track_access: bool = False
     budget_tokens: int | None = None
@@ -309,7 +312,12 @@ class WriteResult:
     superseded_ids: tuple[int, ...] = ()
     vector_indexed: bool = False
     atoms_written: int = 0
+    # Count of graph entries written (the store returns entry ids; the
+    # writer reports len(ids), never the list itself).
     graph_entries: int = 0
+    # True when graph extraction failed and the document was written
+    # without graph artifacts (degradation marker, see engine/write.py).
+    graph_degraded: bool = False
     idempotent_replay: bool = False
 
 

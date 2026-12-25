@@ -83,6 +83,7 @@ class GraphRetriever:
         space_ids: tuple[str, ...] | None = None,
         persona_id: str | None = None,
         diagnostics: dict[str, Any] | None = None,
+        statuses: tuple[str, ...] = ("active",),
         *,
         relevance_only: bool = False,
     ) -> list[GraphResult]:
@@ -91,7 +92,9 @@ class GraphRetriever:
             return []
 
         timeout = self.config.get("retrieval_timeout_seconds", 10.0)
-        keyword_options = {"stages": {}} if diagnostics is not None else {}
+        keyword_options: dict[str, Any] = {"statuses": statuses}
+        if diagnostics is not None:
+            keyword_options["stages"] = {}
         keyword_coro = timed_route(
             "graph keyword",
             self.keyword_retriever.search(

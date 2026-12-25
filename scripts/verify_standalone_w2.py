@@ -703,7 +703,14 @@ def check_graph_algorithm_fidelity() -> None:
             self.results = list(results)
 
         async def search(
-            self, query, limit=10, space_ids=None, persona_id=None, *, stages=None
+            self,
+            query,
+            limit=10,
+            space_ids=None,
+            persona_id=None,
+            *,
+            stages=None,
+            statuses=("active",),
         ):
             return list(self.results)
 

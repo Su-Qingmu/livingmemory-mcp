@@ -29,6 +29,7 @@ class _StubKeyword:
         persona_id=None,
         *,
         stages=None,
+        statuses=("active",),
     ):
         if stages is not None:
             stages["tokenize"] = {"count": len(self.results), "ms": 0.0}

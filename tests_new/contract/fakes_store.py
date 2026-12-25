@@ -284,8 +284,11 @@ class FakeDocumentStore:
         for f in ("importance", "status", "text"):
             if f in updates:
                 new_values[f] = updates[f]
-        if meta is not None:
-            new_values["metadata"] = {**(row.metadata or {}), **meta}
+        if meta is not None or "status" in new_values:
+            merged = {**(row.metadata or {}), **(meta or {})}
+            if "status" in new_values:
+                merged["status"] = new_values["status"]
+            new_values["metadata"] = merged
         self._rows[memory_id] = replace(row, **new_values)
         return True
 
@@ -313,7 +316,11 @@ class FakeDocumentStore:
         if hard:
             del self._rows[memory_id]
         else:
-            self._rows[memory_id] = replace(row, status="deleted")
+            self._rows[memory_id] = replace(
+                row,
+                status="deleted",
+                metadata={**(row.metadata or {}), "status": "deleted"},
+            )
         return True
 
     # -- reads -------------------------------------------------------------
@@ -669,16 +676,29 @@ class FakeDocumentStore:
             del self._graph_entries[entry_id]
         return len(doomed)
 
+    def _graph_entry_visible(self, row, space_ids, persona_id, statuses) -> bool:
+        if space_ids is not None and row["session_id"] not in space_ids:
+            return False
+        if persona_id is not None and row["persona_id"] != persona_id:
+            return False
+        doc = self._rows.get(row["source_memory_id"])
+        return doc is None or doc.status in statuses
+
     async def search_graph_entries(
-        self, fts_query, *, limit=10, space_ids=None, persona_id=None, tx=None
+        self,
+        fts_query,
+        *,
+        limit=10,
+        space_ids=None,
+        persona_id=None,
+        statuses=("active",),
+        tx=None,
     ) -> list:
         _require_open(self)
         terms = [t for t in str(fts_query).replace(" OR ", " ").split() if t]
         hits = []
         for entry_id, row in sorted(self._graph_entries.items()):
-            if space_ids is not None and row["session_id"] not in space_ids:
-                continue
-            if persona_id is not None and row["persona_id"] != persona_id:
+            if not self._graph_entry_visible(row, space_ids, persona_id, statuses):
                 continue
             if any(term.lower() in str(row["content"]).lower() for term in terms):
                 hits.append(
@@ -696,19 +716,49 @@ class FakeDocumentStore:
                 break
         return hits
 
-    async def search_graph_node_ids(self, tokens, *, limit=20, tx=None) -> list:
+    async def search_graph_node_ids(
+        self,
+        tokens,
+        *,
+        limit=20,
+        space_ids=None,
+        persona_id=None,
+        statuses=("active",),
+        tx=None,
+    ) -> list:
         _require_open(self)
         wanted = [str(token) for token in tokens if str(token)]
         ids = []
         for node_key, node in sorted(self._graph_nodes.items()):
-            if any(token in node.canonical_value for token in wanted):
-                ids.append(self._graph_node_ids[node_key])
+            if not any(token in node.canonical_value for token in wanted):
+                continue
+            linked = [
+                row
+                for row in self._graph_entries.values()
+                if node_key in row["node_keys"]
+            ]
+            if linked:
+                if not any(
+                    self._graph_entry_visible(row, space_ids, persona_id, statuses)
+                    for row in linked
+                ):
+                    continue
+            elif space_ids is not None or persona_id is not None:
+                continue
+            ids.append(self._graph_node_ids[node_key])
             if len(ids) >= limit:
                 break
         return ids
 
     async def list_graph_entries_for_nodes(
-        self, node_ids, *, limit=20, space_ids=None, persona_id=None, tx=None
+        self,
+        node_ids,
+        *,
+        limit=20,
+        space_ids=None,
+        persona_id=None,
+        statuses=("active",),
+        tx=None,
     ) -> list:
         _require_open(self)
         wanted_ids = {int(node_id) for node_id in node_ids}
@@ -721,9 +771,7 @@ class FakeDocumentStore:
         for entry_id, row in sorted(self._graph_entries.items()):
             if not wanted_keys.intersection(row["node_keys"]):
                 continue
-            if space_ids is not None and row["session_id"] not in space_ids:
-                continue
-            if persona_id is not None and row["persona_id"] != persona_id:
+            if not self._graph_entry_visible(row, space_ids, persona_id, statuses):
                 continue
             hits.append(
                 {
@@ -743,10 +791,46 @@ class FakeDocumentStore:
         return hits
 
     async def list_graph_neighbor_node_ids(
-        self, node_ids, *, limit=20, tx=None
+        self,
+        node_ids,
+        *,
+        limit=20,
+        space_ids=None,
+        persona_id=None,
+        statuses=("active",),
+        tx=None,
     ) -> list:
         _require_open(self)
-        return [int(node_id) for node_id in node_ids][:limit]
+        wanted = {int(node_id) for node_id in node_ids}
+        key_by_id = {v: k for k, v in self._graph_node_ids.items()}
+        neighbors: list[int] = []
+        for edge in self._graph_edges.values():
+            if getattr(edge, "status", "active") != "active":
+                continue
+            doc = self._rows.get(edge.source_memory_id)
+            if doc is not None and doc.status not in statuses:
+                continue
+            if space_ids is not None or persona_id is not None:
+                proof = any(
+                    self._graph_entry_visible(row, space_ids, persona_id, statuses)
+                    and edge.source_key in row["node_keys"]
+                    and edge.target_key in row["node_keys"]
+                    for row in self._graph_entries.values()
+                )
+                if not proof and not (
+                    space_ids is not None
+                    and doc is not None
+                    and doc.space_id in space_ids
+                    and persona_id is None
+                ):
+                    continue
+            source_id = self._graph_node_ids.get(edge.source_key)
+            target_id = self._graph_node_ids.get(edge.target_key)
+            for mine, other in ((source_id, target_id), (target_id, source_id)):
+                if mine in wanted and other is not None and other not in wanted:
+                    if other not in neighbors and key_by_id.get(other) is not None:
+                        neighbors.append(other)
+        return neighbors[:limit]
 
     async def graph_stats(self, *, tx=None) -> dict:
         _require_open(self)

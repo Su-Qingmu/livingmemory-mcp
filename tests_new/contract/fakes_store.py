@@ -840,6 +840,57 @@ class FakeDocumentStore:
             "graph_entries": len(self._graph_entries),
         }
 
+    # -- vector scope + graph vector half (W2c batch; ADR-029 / A8) ----------
+    async def list_document_ids(
+        self, *, space_ids=None, persona_id=None, statuses=("active",), tx=None
+    ) -> list:
+        _require_open(self)
+        return sorted(
+            memory_id
+            for memory_id, row in self._rows.items()
+            if (not space_ids or row.space_id in space_ids)
+            and (persona_id is None or row.persona_id == persona_id)
+            and row.status in statuses
+        )
+
+    async def update_graph_entry_vector_doc_ids(
+        self, entry_vector_doc_ids, *, tx=None
+    ) -> int:
+        _require_open(self)
+        updated = 0
+        for entry_id, vector_doc_id in entry_vector_doc_ids.items():
+            row = self._graph_entries.get(int(entry_id))
+            if row is not None:
+                row["vector_doc_id"] = int(vector_doc_id)
+                updated += 1
+        return updated
+
+    async def list_graph_vector_entries(
+        self, *, space_ids=None, persona_id=None, statuses=("active",), tx=None
+    ) -> list:
+        _require_open(self)
+        hits = []
+        for entry_id, row in sorted(self._graph_entries.items()):
+            if row.get("vector_doc_id") is None:
+                continue
+            if space_ids and row["session_id"] not in space_ids:
+                continue
+            if persona_id is not None and row["persona_id"] != persona_id:
+                continue
+            source = self._rows.get(row["source_memory_id"])
+            if source is not None and source.status not in statuses:
+                continue
+            hits.append(
+                {
+                    "entry_id": entry_id,
+                    "source_memory_id": row["source_memory_id"],
+                    "vector_doc_id": int(row["vector_doc_id"]),
+                    "content": row["content"],
+                    "metadata": dict(row["metadata"]),
+                }
+            )
+        return hits
+
     # -- test helpers (not part of the port) --------------------------------
     def legacy_table(self, table: str) -> list:
         """Rows imported into one portable table."""

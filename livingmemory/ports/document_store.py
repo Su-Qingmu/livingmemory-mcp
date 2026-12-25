@@ -500,3 +500,57 @@ class DocumentStore(Protocol):
     async def graph_stats(self, *, tx: TxHandle | None = None) -> dict[str, int]:
         """Counts of graph nodes / edges / entries."""
         ...
+
+    # -- vector scope + graph vector half (W2c batch; ADR-029 / A8) ----------
+    # The vector route must narrow its candidate set by scope BEFORE the
+    # FAISS top-k (same rule as BM25/Graph, ADR-025): the engine asks for the
+    # in-scope document ids and passes them as the port's allowed_ids
+    # selector.  The graph vector half additionally persists the graph-vector
+    # document id on graph_entries (upstream update_entry_vector_doc_ids).
+    async def list_document_ids(
+        self,
+        *,
+        space_ids: Sequence[str] | None = None,
+        persona_id: str | None = None,
+        statuses: Sequence[str] = ("active",),
+        tx: TxHandle | None = None,
+    ) -> list[int]:
+        """Ids of documents in scope (space/persona/status), ascending.
+
+        This is the pre-filter candidate set for the vector route: filtering
+        happens before the FAISS limit, so other spaces cannot crowd out the
+        in-scope candidates.  An empty result means "no candidates", not
+        "no filter".
+        """
+        ...
+
+    async def update_graph_entry_vector_doc_ids(
+        self,
+        entry_vector_doc_ids: Mapping[int, int],
+        *,
+        tx: TxHandle | None = None,
+    ) -> int:
+        """Persist graph-vector document ids on graph entries (upstream seam).
+
+        ``entry_vector_doc_ids`` maps graph entry id -> vector_doc_id.  The
+        upstream manager stores the aggregated per-memory vector id on the
+        first entry only; this port stores exactly the mapping it is given.
+        Returns rows updated.
+        """
+        ...
+
+    async def list_graph_vector_entries(
+        self,
+        *,
+        space_ids: Sequence[str] | None = None,
+        persona_id: str | None = None,
+        statuses: Sequence[str] = ("active",),
+        tx: TxHandle | None = None,
+    ) -> list[dict[str, Any]]:
+        """Graph entries carrying a vector_doc_id, scope-filtered in SQL.
+
+        Each row: entry_id / source_memory_id / vector_doc_id / content /
+        metadata (dict).  This is the candidate set + hydration source for
+        the graph vector route, filtered before any vector limit.
+        """
+        ...

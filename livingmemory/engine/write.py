@@ -161,6 +161,7 @@ class MemoryWriter:
         vector_index: Any = None,
         config: dict[str, Any] | None = None,
         graph_extractor: Any = None,
+        graph_vector_retriever: Any = None,
     ) -> None:
         self.store = store
         self.vector_index = vector_index
@@ -169,6 +170,9 @@ class MemoryWriter:
         # None disables the graph write, exactly like upstream skips the
         # graph store when it is not configured.
         self.graph_extractor = graph_extractor
+        # W2c: the graph vector half.  None (or a disabled retriever) leaves
+        # graph_entries.vector_doc_id NULL - the BM25-only degradation.
+        self.graph_vector_retriever = graph_vector_retriever
 
     # -- helpers ------------------------------------------------------------
     @staticmethod
@@ -357,18 +361,20 @@ class MemoryWriter:
             # + atoms + source record either all commit or all roll back
             # (ports-contract section 5).
             async with self.store.transaction() as handle:
-                result = await self._write_set(
+                result, graph_entries, entry_ids = await self._write_set(
                     ctx, atom, doc, handle, prepared, graph, graph_degraded
                 )
             vector_indexed = await self._index_vector(
                 result.memory_id, doc.text, enabled=bool(atom.index_vector)
             )
+            await self._index_graph_vector(graph_entries, entry_ids)
             return replace(result, vector_indexed=vector_indexed)
         # The caller owns the transaction: the vector step is skipped and the
         # caller must re-index afterwards (ports-contract section 5).
-        return await self._write_set(
+        result, _entries, _entry_ids = await self._write_set(
             ctx, atom, doc, tx, prepared, graph, graph_degraded
         )
+        return result
 
     def _validate_atoms(self, atom: MemoryWrite) -> None:
         if isinstance(atom.atoms, (str, dict)) or not isinstance(
@@ -458,6 +464,51 @@ class MemoryWriter:
                 f"{entry.entry_key}|{memory_id}".encode()
             ).hexdigest()
 
+    async def _index_graph_vector(
+        self, graph_entries: list[Any], entry_ids: list[int]
+    ) -> int | None:
+        """Index the aggregated graph vector after commit (W2c, ADR-029).
+
+        Mirrors the upstream manager: one aggregated vector per memory, its
+        id persisted on the first graph entry only.  Failure never rolls
+        back the committed document; the entry keeps a NULL vector_doc_id
+        and the graph route runs its keyword leg for that memory.
+        """
+        retriever = self.graph_vector_retriever
+        if retriever is None or not graph_entries or not entry_ids:
+            return None
+        if not getattr(retriever, "enabled", False):
+            return None
+        try:
+            vector_doc_id = await retriever.add_memory_entries(
+                [(entry.content, dict(entry.metadata)) for entry in graph_entries]
+            )
+            if vector_doc_id is None:
+                return None
+            await self.store.update_graph_entry_vector_doc_ids(
+                {int(entry_ids[0]): int(vector_doc_id)}
+            )
+            return int(vector_doc_id)
+        except Exception:
+            logger.warning("[Write] 图向量写入失败", exc_info=True)
+            return None
+
+    async def _delete_graph_vectors(self, memory_ids: list[int]) -> None:
+        """Best-effort graph-vector removal after commit (W2c, ADR-029).
+
+        Graph vector ids equal source memory ids; stale vectors would be
+        unreachable anyway (the scope pre-filter only admits live entries),
+        so failure here never fails the committed write/forget.
+        """
+        if not memory_ids or self.graph_vector_retriever is None:
+            return
+        try:
+            await self.graph_vector_retriever.delete_entries_batch(
+                {memory_id: [memory_id] for memory_id in memory_ids}
+            )
+        except Exception:
+            logger.warning("[Write] 图向量删除失败", exc_info=True)
+
     async def _write_set(
         self,
         ctx: RequestContext,
@@ -467,8 +518,14 @@ class MemoryWriter:
         prepared: list[MemoryAtom],
         graph: Any,
         graph_degraded: bool,
-    ) -> WriteResult:
-        """Write the document row, its FTS row, the atoms and the source record."""
+    ) -> tuple[WriteResult, list[Any], list[int]]:
+        """Write the document row, its FTS row, the atoms and the source record.
+
+        ``graph`` was extracted outside the transaction (None when the
+        extractor is disabled or extraction degraded).  Returns the result
+        plus the graph entries and their row ids so the caller can index
+        the graph vector after commit (W2c, ADR-029).
+        """
         memory_id = await self.store.upsert(doc, tx=tx)
         atoms_written = 0
         if prepared:
@@ -476,24 +533,26 @@ class MemoryWriter:
                 item.parent_memory_id = memory_id
             written = await self.store.insert_atoms(memory_id, prepared, tx=tx)
             atoms_written = len(written)
-        graph_entries = 0
+        graph_entry_list: list[Any] = []
+        entry_ids: list[int] = []
         if graph is not None:
             self._rebind_graph(graph, memory_id, doc.space_id)
+            graph_entry_list = list(graph.entries)
             entry_ids = await self.store.store_graph_structure(
                 graph.nodes, graph.edges, graph.entries, tx=tx
             )
-            graph_entries = len(entry_ids)
         if atom.source:
             await self.store.upsert_memory_source(memory_id, [atom.source], tx=tx)
-        return WriteResult(
+        result = WriteResult(
             memory_id=memory_id,
             doc_id=doc.doc_id,
             action="created",
             vector_indexed=False,
             atoms_written=atoms_written,
-            graph_entries=graph_entries,
+            graph_entries=len(entry_ids),
             graph_degraded=graph_degraded,
         )
+        return result, graph_entry_list, entry_ids
 
     @staticmethod
     def _prepare_atoms(atom: MemoryWrite, doc: MemoryDoc) -> list[MemoryAtom]:
@@ -632,24 +691,34 @@ class MemoryWriter:
                 action="updated",
             )
 
-        async def _apply(handle: TxHandle) -> int:
+        async def _apply(
+            handle: TxHandle,
+        ) -> tuple[int, list[Any], list[int]]:
             await self.store.update_fields(memory_id, fields, tx=handle)
             if not graph_relevant or self.graph_extractor is None:
-                return 0
+                return 0, [], []
             await self.store.delete_graph_for_memory(memory_id, tx=handle)
             if graph is None:
-                return 0
+                return 0, [], []
             self._rebind_graph(graph, memory_id, doc.space_id)
             entry_ids = await self.store.store_graph_structure(
                 graph.nodes, graph.edges, graph.entries, tx=handle
             )
-            return len(entry_ids)
+            return len(entry_ids), list(graph.entries), entry_ids
 
         if tx is None:
             async with self.store.transaction() as handle:
-                graph_entries = await _apply(handle)
+                graph_entries, graph_entry_list, entry_ids = await _apply(handle)
+            if graph_relevant and self.graph_extractor is not None:
+                # Old entries (and their vector_doc_id) were replaced above:
+                # re-index the aggregated graph vector, or drop the stale
+                # one when extraction degraded / produced no entries.
+                if graph_entry_list and entry_ids:
+                    await self._index_graph_vector(graph_entry_list, entry_ids)
+                else:
+                    await self._delete_graph_vectors([memory_id])
         else:
-            graph_entries = await _apply(tx)
+            graph_entries, _entries, _entry_ids = await _apply(tx)
         vector_indexed = False
         if patch.text is not None and tx is None:
             vector_indexed = await self._index_vector(
@@ -738,14 +807,20 @@ class MemoryWriter:
         newly deleted or residually cleaned.
         """
         if tx is not None:
-            return await self._forget(ctx, memory_ids, tx)
+            # Caller owns the transaction: graph-vector removal is skipped,
+            # matching write()'s caller-tx contract (caller re-indexes).
+            changed, _forgotten = await self._forget(ctx, memory_ids, tx)
+            return changed
         async with self.store.transaction() as handle:
-            return await self._forget(ctx, memory_ids, handle)
+            changed, forgotten = await self._forget(ctx, memory_ids, handle)
+        await self._delete_graph_vectors(forgotten)
+        return changed
 
     async def _forget(
         self, ctx: RequestContext, memory_ids: Sequence[int], tx: TxHandle
-    ) -> int:
+    ) -> tuple[int, list[int]]:
         changed = 0
+        forgotten: list[int] = []
         for memory_id in memory_ids:
             doc = await self.store.get(memory_id, tx=tx)
             if doc is None:
@@ -762,4 +837,5 @@ class MemoryWriter:
             cleaned += await self.store.delete_memory_source(memory_id, tx=tx)
             if newly_deleted or cleaned:
                 changed += 1
-        return changed
+                forgotten.append(int(memory_id))
+        return changed, forgotten

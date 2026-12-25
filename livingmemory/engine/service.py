@@ -1,4 +1,4 @@
-"""Engine assembly: the standalone service wiring (W2a).
+"""Engine assembly: the standalone service wiring (W2a, W2c vector wiring).
 
 Lifecycle order follows ports-contract §6:
 
@@ -6,16 +6,31 @@ Lifecycle order follows ports-contract §6:
       -> RecallPort / SearchPort / WritePort ready
 
 The service is host-free: no AstrBot import, no SQLite access above the
-storage layer, no FAISS access above the vector layer.
+storage layer, no FAISS access above the vector layer.  This module is the
+composition root, so it is the one engine module allowed to build the
+storage and vector implementations.
+
+Embedding provider (W2c, ADR-016/029): configuration only, no vendor is
+hardcoded.  Pass ``embedding_provider`` explicitly, put the
+``embedding_*`` keys in ``config``, or build the service with
+:meth:`MemoryService.from_env` to read ``LM_EMBEDDING_*`` environment
+variables.  With no provider the service runs BM25-only (+ graph keyword)
+and health reports ``vector="disabled"``.
 """
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from livingmemory.engine.retrieval.bm25_retriever import BM25Retriever
-from livingmemory.engine.retrieval.graph_keyword_retriever import GraphKeywordRetriever
+from livingmemory.engine.retrieval.graph_keyword_retriever import (
+    GraphKeywordRetriever,
+)
 from livingmemory.engine.retrieval.graph_retriever import GraphRetriever
+from livingmemory.engine.retrieval.graph_vector_retriever import (
+    GraphVectorRetriever,
+)
 from livingmemory.engine.retrieval.hybrid_retriever import HybridRetriever
 from livingmemory.engine.retrieval.rrf_fusion import RRFFusion
 from livingmemory.engine.retrieval.vector_retriever import VectorRoute
@@ -25,6 +40,12 @@ from livingmemory.kernel.graph_extractor import GraphExtractor
 from livingmemory.kernel.text_processor import TextProcessor
 from livingmemory.logging import logger
 from livingmemory.storage import create_document_store
+from livingmemory.vector import (
+    FaissVectorIndex,
+    FileGenerationStore,
+    provider_from_config,
+    provider_from_env,
+)
 
 
 class MemoryService:
@@ -36,6 +57,9 @@ class MemoryService:
         *,
         text_processor: TextProcessor | None = None,
         vector_index: Any = None,
+        graph_vector_index: Any = None,
+        embedding_provider: Any = None,
+        vector_data_dir: str | None = None,
         config: dict[str, Any] | None = None,
     ) -> None:
         self.config = config or {}
@@ -43,28 +67,51 @@ class MemoryService:
         self._store = create_document_store(
             db_path, text_processor=self._text_processor
         )
+        provider = embedding_provider
+        if provider is None:
+            provider = provider_from_config(self.config)
+        self._embedding_provider = provider
+        data_dir = vector_data_dir or os.path.join(
+            os.path.dirname(os.path.abspath(db_path)) or ".", "vector"
+        )
+        if vector_index is None and provider is not None:
+            vector_index = FaissVectorIndex(data_dir, self._store, provider=provider)
+        if graph_vector_index is None and provider is not None:
+            graph_dir = os.path.join(data_dir, "graph")
+            graph_vector_index = FaissVectorIndex(
+                graph_dir,
+                FileGenerationStore(os.path.join(graph_dir, "generations.json")),
+                provider=provider,
+            )
         self._vector_index = vector_index
+        self._graph_vector_index = graph_vector_index
         self._bm25 = BM25Retriever(self._store, self._text_processor, self.config)
         self._vector_route = VectorRoute(vector_index, self._store)
         self._fusion = RRFFusion(k=int(self.config.get("rrf_k", 60)))
         self._hybrid = HybridRetriever(
             self._bm25, self._vector_route, self._fusion, self.config
         )
-        # W2b2: the graph route (extractor -> store -> keyword retrieval).
-        # The graph vector leg arrives with W2c; until then the route runs the
+        # Graph route: extractor -> store -> keyword + vector retrieval.
+        # Without a provider the vector leg is absent and the route runs the
         # keyword leg only, which is the upstream degradation branch.
         self._graph_extractor = GraphExtractor(self.config)
         self._graph_keyword = GraphKeywordRetriever(
             self._store, self._text_processor, self.config
         )
+        self._graph_vector = (
+            GraphVectorRetriever(graph_vector_index, self._store, self.config)
+            if graph_vector_index is not None
+            else None
+        )
         self._graph = GraphRetriever(
-            self._graph_keyword, None, self._fusion, self.config
+            self._graph_keyword, self._graph_vector, self._fusion, self.config
         )
         self._writer = MemoryWriter(
             self._store,
             vector_index,
             self.config,
             graph_extractor=self._graph_extractor,
+            graph_vector_retriever=self._graph_vector,
         )
         self._search = MemorySearch(
             self._store,
@@ -78,6 +125,23 @@ class MemoryService:
         self._initialized = False
         self._closed = False
 
+    @classmethod
+    def from_env(
+        cls,
+        db_path: str,
+        *,
+        env: dict[str, str] | None = None,
+        **kwargs: Any,
+    ) -> MemoryService:
+        """Build the service with the embedding provider from LM_EMBEDDING_*.
+
+        No variables set -> no provider -> BM25-only (ADR-016).  Explicit
+        keyword arguments win over the environment.
+        """
+        if "embedding_provider" not in kwargs:
+            kwargs["embedding_provider"] = provider_from_env(env)
+        return cls(db_path, **kwargs)
+
     # -- lifecycle ----------------------------------------------------------
     async def initialize(self) -> None:
         """Open the store, apply the schema and warm the tokenizer."""
@@ -87,6 +151,8 @@ class MemoryService:
         await self._store.migrate()
         if self._vector_index is not None:
             await self._vector_index.initialize()
+        if self._graph_vector_index is not None:
+            await self._graph_vector_index.initialize()
         warmup = getattr(self._text_processor, "warmup_async", None)
         if warmup is not None:
             await warmup()
@@ -95,16 +161,17 @@ class MemoryService:
         logger.info("[Service] 记忆引擎已就绪")
 
     async def close(self) -> None:
-        """Close the vector index and the store (reverse order)."""
+        """Close the vector indexes and the store (reverse order)."""
         if self._closed:
             return
         self._closed = True
         self._initialized = False
-        if self._vector_index is not None:
-            try:
-                await self._vector_index.close()
-            except Exception:
-                logger.warning("[Service] 向量索引关闭失败", exc_info=True)
+        for index in (self._graph_vector_index, self._vector_index):
+            if index is not None:
+                try:
+                    await index.close()
+                except Exception:
+                    logger.warning("[Service] 向量索引关闭失败", exc_info=True)
         await self._store.close()
 
     # -- ports --------------------------------------------------------------
@@ -128,6 +195,14 @@ class MemoryService:
     def vector_index(self):
         return self._vector_index
 
+    @property
+    def graph_vector_index(self):
+        return self._graph_vector_index
+
+    @property
+    def embedding_provider(self):
+        return self._embedding_provider
+
     # -- diagnostics --------------------------------------------------------
     async def health(self) -> dict[str, Any]:
         """Health snapshot; `vector` is explicitly "disabled" in BM25-only mode."""
@@ -136,11 +211,22 @@ class MemoryService:
             self._vector_index is not None
             and getattr(self._vector_index, "enabled", False)
         )
+        graph_vector_enabled = bool(
+            self._graph_vector_index is not None
+            and getattr(self._graph_vector_index, "enabled", False)
+        )
         return {
             "ok": bool(storage.ok),
             "initialized": self._initialized,
             "vector": "enabled" if vector_enabled else "disabled",
             "vector_enabled": vector_enabled,
+            "graph_vector": "enabled" if graph_vector_enabled else "disabled",
+            "graph_vector_enabled": graph_vector_enabled,
+            "embedding_model": (
+                getattr(self._embedding_provider, "model", None)
+                if self._embedding_provider is not None
+                else None
+            ),
             "degraded": not vector_enabled,
             "storage": {
                 "ok": bool(storage.ok),

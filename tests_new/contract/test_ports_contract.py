@@ -339,6 +339,35 @@ def test_port_method_signatures_match_the_freeze():
                 "list[int]",
             ),
             "graph_stats": ((), {}, {"tx": None}, "dict[str, int]"),
+            # A8 (W2c, ADR-029): vector scope pre-filter + graph vector half
+            "list_document_ids": (
+                (),
+                {},
+                {
+                    "space_ids": None,
+                    "persona_id": None,
+                    "statuses": ("active",),
+                    "tx": None,
+                },
+                "list[int]",
+            ),
+            "update_graph_entry_vector_doc_ids": (
+                ("entry_vector_doc_ids",),
+                {},
+                {"tx": None},
+                "int",
+            ),
+            "list_graph_vector_entries": (
+                (),
+                {},
+                {
+                    "space_ids": None,
+                    "persona_id": None,
+                    "statuses": ("active",),
+                    "tx": None,
+                },
+                "list[dict[str, Any]]",
+            ),
         },
         VectorIndex: {
             "initialize": ((), {}, {}, "None"),

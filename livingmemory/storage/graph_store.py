@@ -1123,6 +1123,91 @@ async def graph_stats(store: Any, *, tx: Any = None) -> dict[str, int]:
     }
 
 
+async def update_entry_vector_doc_ids(
+    store: Any,
+    entry_vector_doc_ids: Any,
+    *,
+    tx: Any = None,
+) -> int:
+    """Persist vector-store identifiers for graph entries in one transaction.
+
+    Upstream ``storage/graph_store_write.py::update_entry_vector_doc_ids``
+    (W2c, ADR-029): one UPDATE per entry, same SQL, plus the row count the
+    port contract returns.  An empty mapping is a no-op.
+    """
+    if not entry_vector_doc_ids:
+        return 0
+    now = _now_iso()
+    updated = 0
+    async with _write_scope(store, tx) as conn:
+        for entry_id, vector_doc_id in entry_vector_doc_ids.items():
+            cursor = await store._execute(
+                conn,
+                "UPDATE graph_entries SET vector_doc_id = ?, updated_at = ? "
+                "WHERE id = ?",
+                (int(vector_doc_id), now, int(entry_id)),
+            )
+            try:
+                updated += max(0, int(cursor.rowcount or 0))
+            finally:
+                with contextlib.suppress(Exception):
+                    await cursor.close()
+    return updated
+
+
+async def list_vector_entries(
+    store: Any,
+    *,
+    space_ids: Sequence[str] | None = None,
+    persona_id: str | None = None,
+    statuses: Sequence[str] = ("active",),
+    tx: Any = None,
+) -> list[dict[str, Any]]:
+    """Graph entries carrying a vector_doc_id, scope-filtered before LIMIT.
+
+    The graph vector route narrows its FAISS candidate set with these rows
+    (allowed_ids = their vector_doc_ids), so the scope predicate must run in
+    SQL first - same rule as the keyword half (ADR-027 section 3).  Source
+    documents whose status is not in ``statuses`` are excluded, mirroring
+    the keyword half (ADR-028 unified archive-status rule).
+    """
+    conn = _read_conn(store, tx)
+    clauses = ["e.vector_doc_id IS NOT NULL"]
+    params: list[Any] = []
+    scope_sql, scope_params = _scope_clause("e.session_id", space_ids)
+    if scope_sql:
+        clauses.append(scope_sql)
+        params.extend(scope_params)
+    if persona_id is not None:
+        clauses.append("e.persona_id = ?")
+        params.append(persona_id)
+    archived = await _archived_memory_exclusion(
+        store, conn, "e.source_memory_id", statuses
+    )
+    if archived is not None:
+        clause, clause_params = archived
+        clauses.append(clause)
+        params.extend(clause_params)
+    rows = await store._fetchall(
+        conn,
+        "SELECT e.id, e.source_memory_id, e.vector_doc_id, e.content, "
+        "e.metadata FROM graph_entries e WHERE "
+        + " AND ".join(clauses)
+        + " ORDER BY e.id ASC",
+        params,
+    )
+    return [
+        {
+            "entry_id": int(row[0]),
+            "source_memory_id": int(row[1]),
+            "vector_doc_id": int(row[2]),
+            "content": str(row[3] or ""),
+            "metadata": safe_json_dict(row[4]),
+        }
+        for row in rows
+    ]
+
+
 __all__ = [
     "store_graph_structure",
     "delete_graph_for_memory",
@@ -1131,4 +1216,6 @@ __all__ = [
     "entries_for_node_ids",
     "neighbor_node_ids",
     "graph_stats",
+    "update_entry_vector_doc_ids",
+    "list_vector_entries",
 ]

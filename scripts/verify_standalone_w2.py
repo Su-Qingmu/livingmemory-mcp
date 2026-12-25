@@ -29,6 +29,7 @@ import re
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any, cast
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
@@ -326,7 +327,7 @@ def check_algorithm_fidelity() -> None:
 
     # hybrid weighting: 0.5 * rrf_norm + 0.25 * importance + 0.25 * exp(-0.01 * days)
     hybrid = HybridRetriever(
-        bm25_retriever=None, vector_retriever=None, rrf_fusion=fusion
+        bm25_retriever=cast(Any, None), vector_retriever=cast(Any, None), rrf_fusion=fusion
     )
     now = 1_700_000_000.0
     from livingmemory.engine.retrieval.rrf_fusion import FusedResult
@@ -374,6 +375,8 @@ def check_algorithm_fidelity() -> None:
     stale_weighted = hybrid._apply_weighting(stale, now)
     stale_days = 10.0
     stale_expected = 0.5 * 1.0 + 0.25 * 0.8 + 0.25 * math.exp(-0.01 * stale_days)
+    assert stale_weighted[0].score_breakdown is not None
+    assert weighted[0].score_breakdown is not None
     check(
         abs(stale_weighted[0].final_score - stale_expected) < 1e-9
         and stale_weighted[0].score_breakdown["days_old"] == 10.0,
@@ -455,7 +458,7 @@ def check_atom_write_set() -> None:
             )
             rows = asyncio.run(
                 service.store._fetchall(
-                    service.store._reader, "SELECT COUNT(*) FROM memory_atoms_fts", ()
+                    cast(Any, service.store._reader), "SELECT COUNT(*) FROM memory_atoms_fts", ()
                 )
             )
             check(
@@ -619,7 +622,7 @@ async def check_graph_route() -> None:
 
             # the entry scope column carries the space id
             rows = await service.store._fetchall(
-                service.store._reader,
+                cast(Any, service.store._reader),
                 "SELECT DISTINCT session_id FROM graph_entries",
                 (),
             )
@@ -726,6 +729,7 @@ def check_graph_algorithm_fidelity() -> None:
         f"final={results[0].final_score} expected={expected}",
     )
     breakdown = results[0].score_breakdown
+    assert breakdown is not None
     check(
         breakdown["graph_rrf_normalized"] == 1.0
         and breakdown["graph_importance"] == 0.8

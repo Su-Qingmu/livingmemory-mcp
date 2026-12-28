@@ -10,8 +10,10 @@ Port (W2a, ADR-025 §7).  The engine reads through the frozen ports only:
 * space visibility is decided by ``ctx.resolve_read_spaces``, never by
   client supplied values.
 
-The graph route is not wired yet (W2b): asking for it explicitly raises
-CapabilityUnavailableError instead of silently returning nothing.
+When more than one route contributes candidates (e.g. ``bm25`` + ``graph``
+or ``hybrid`` + ``graph``) the per-route lists are fused by reciprocal rank
+with the same RRF constant the hybrid retriever uses (``rrf_k``, default
+60); a single contributing route keeps its original order and scores.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
+from livingmemory.engine.retrieval.rrf_fusion import RRFFusion
 from livingmemory.logging import logger
 from livingmemory.ports.context import RequestContext
 from livingmemory.ports.errors import (
@@ -157,7 +160,11 @@ class MemorySearch:
 
         diagnostics: dict[str, Any] = {}
         route_counts: dict[str, int] = {"bm25": 0, "vector": 0, "graph": 0}
-        candidates: list[tuple[MemoryHit, str]] = []
+        # Per-route candidate lists in execution order.  Keeping the routes
+        # separate (instead of concatenating) is what lets the fusion below
+        # rank by position within each route; concatenating and slicing
+        # [:k] silently starved every route after the first.
+        route_candidates: list[tuple[str, list[MemoryHit]]] = []
 
         if "hybrid" in routes and self.hybrid_retriever is not None:
             hybrid_results = await self.hybrid_retriever.search(
@@ -170,20 +177,22 @@ class MemorySearch:
                 route_counts=route_counts,
                 statuses=statuses,
             )
-            for item in hybrid_results:
-                candidates.append(
-                    (
+            route_candidates.append(
+                (
+                    "hybrid",
+                    [
                         MemoryHit(
                             memory_id=item.doc_id,
                             text=item.content,
                             score=item.final_score,
                             route="hybrid",
                             metadata=dict(item.metadata),
-                        ),
-                        "hybrid",
-                    )
+                        )
+                        for item in hybrid_results
+                    ],
                 )
-            route_counts["hybrid"] = len(candidates)
+            )
+            route_counts["hybrid"] = len(route_candidates[-1][1])
         else:
             if "bm25" in routes:
                 bm25_results = await self.bm25_retriever.search(
@@ -195,19 +204,21 @@ class MemorySearch:
                     statuses=statuses,
                 )
                 route_counts["bm25"] = len(bm25_results)
-                for item in bm25_results:
-                    candidates.append(
-                        (
+                route_candidates.append(
+                    (
+                        "bm25",
+                        [
                             MemoryHit(
                                 memory_id=item.doc_id,
                                 text=item.content,
                                 score=item.score,
                                 route="bm25",
                                 metadata=dict(item.metadata),
-                            ),
-                            "bm25",
-                        )
+                            )
+                            for item in bm25_results
+                        ],
                     )
+                )
             if "vector" in routes:
                 if not self.vector_enabled:
                     logger.info("[Search] 向量索引未启用，向量路线降级")
@@ -221,19 +232,21 @@ class MemorySearch:
                         statuses=statuses,
                     )
                     route_counts["vector"] = len(vector_results)
-                    for item in vector_results:
-                        candidates.append(
-                            (
+                    route_candidates.append(
+                        (
+                            "vector",
+                            [
                                 MemoryHit(
                                     memory_id=item.doc_id,
                                     text=item.content,
                                     score=item.score,
                                     route="vector",
                                     metadata=dict(item.metadata),
-                                ),
-                                "vector",
-                            )
+                                )
+                                for item in vector_results
+                            ],
                         )
+                    )
 
         if "graph" in routes:
             graph_results = await self.graph_retriever.search(
@@ -245,71 +258,89 @@ class MemorySearch:
                 statuses=statuses,
             )
             route_counts["graph"] = len(graph_results)
-            for item in graph_results:
-                candidates.append(
-                    (
+            route_candidates.append(
+                (
+                    "graph",
+                    [
                         MemoryHit(
                             memory_id=item.doc_id,
                             text=item.content,
                             score=item.final_score,
                             route="graph",
                             metadata=dict(item.metadata),
-                        ),
-                        "graph",
-                    )
+                        )
+                        for item in graph_results
+                    ],
                 )
+            )
 
         # -- hydrate the authoritative row fields (space / time / importance) --
-        if candidates:
+        all_ids = list(
+            dict.fromkeys(
+                hit.memory_id for _, hits_ in route_candidates for hit in hits_
+            )
+        )
+        if all_ids:
             doc_map = {
                 doc.memory_id: doc
-                for doc in await self.store.get_many(
-                    [hit.memory_id for hit, _ in candidates]
-                )
+                for doc in await self.store.get_many(all_ids)
                 if doc.memory_id is not None
             }
-            enriched: list[tuple[MemoryHit, str]] = []
-            for hit, route in candidates:
-                doc = doc_map.get(hit.memory_id)
-                if doc is None:
-                    continue
-                enriched.append(
-                    (
+            route_candidates = [
+                (
+                    route,
+                    [
                         replace(
                             hit,
-                            space_id=doc.space_id,
-                            created_at=doc.created_at,
-                            importance=doc.importance,
-                            doc_id=doc.doc_id,
-                        ),
-                        route,
-                    )
+                            space_id=doc_map[hit.memory_id].space_id,
+                            created_at=doc_map[hit.memory_id].created_at,
+                            importance=doc_map[hit.memory_id].importance,
+                            doc_id=doc_map[hit.memory_id].doc_id,
+                        )
+                        for hit in hits_
+                        if hit.memory_id in doc_map
+                    ],
                 )
-            candidates = enriched
-
-        # -- filters that do not change the ranking ---------------------------
-        if spec.exclude_ids:
-            excluded = set(spec.exclude_ids)
-            candidates = [
-                item for item in candidates if item[0].memory_id not in excluded
-            ]
-        if spec.min_similarity is not None:
-            candidates = [
-                item
-                for item in candidates
-                if item[1] != "vector" or (item[0].score or 0.0) >= spec.min_similarity
+                for route, hits_ in route_candidates
             ]
 
-        hits = [item[0] for item in candidates]
-        if spec.time_range is not None:
-            start = spec.time_range.start
-            end = spec.time_range.end
-            hits = [
-                hit
-                for hit in hits
-                if (start is None or (hit.created_at or 0.0) >= start)
+        # -- filters, applied per route before fusion so a filtered-out hit
+        #    neither occupies a rank nor boosts a duplicate in another route.
+        #    min_similarity only ever gated the vector route: a hit below the
+        #    threshold loses its vector contribution, but may still enter via
+        #    bm25/graph/hybrid (unchanged from the pre-fusion behaviour).
+        excluded = set(spec.exclude_ids or ())
+        start = spec.time_range.start if spec.time_range is not None else None
+        end = spec.time_range.end if spec.time_range is not None else None
+
+        def _kept(route: str, hit: MemoryHit) -> bool:
+            if hit.memory_id in excluded:
+                return False
+            if (
+                route == "vector"
+                and spec.min_similarity is not None
+                and (hit.score or 0.0) < spec.min_similarity
+            ):
+                return False
+            if spec.time_range is not None and not (
+                (start is None or (hit.created_at or 0.0) >= start)
                 and (end is None or (hit.created_at or 0.0) < end)
-            ]
+            ):
+                return False
+            return True
+
+        route_candidates = [
+            (route, [hit for hit in hits_ if _kept(route, hit)])
+            for route, hits_ in route_candidates
+        ]
+        contributing = [(route, hits_) for route, hits_ in route_candidates if hits_]
+
+        if len(contributing) <= 1:
+            # Single contributing route (or none): original order and scores,
+            # byte-identical to the pre-fusion behaviour.
+            hits = list(contributing[0][1]) if contributing else []
+        else:
+            hits = self._fuse_routes(contributing)
 
         hits = hits[: spec.k]
         if spec.budget_tokens is not None:
@@ -343,6 +374,70 @@ class MemorySearch:
             vector_status="enabled" if self.vector_enabled else "disabled",
             diagnostics=diagnostics,
         )
+
+    def _rrf_k(self) -> int:
+        """The RRF constant already configured for the hybrid retriever.
+
+        Reusing it (upstream default 60) keeps multi-route fusion on the
+        same tuning as hybrid's internal bm25+vector fusion instead of
+        introducing a second, independently tuned constant.
+        """
+        configured = getattr(
+            getattr(self.hybrid_retriever, "rrf_fusion", None), "k", None
+        )
+        if isinstance(configured, int) and not isinstance(configured, bool):
+            if configured > 0:
+                return configured
+        return RRFFusion().k
+
+    def _fuse_routes(
+        self, contributing: list[tuple[str, list[MemoryHit]]]
+    ) -> list[MemoryHit]:
+        """Reciprocal-rank fusion of per-route candidate lists.
+
+        Score is ``sum(1 / (rrf_k + rank))`` over the routes that returned
+        the memory, rank 1-based within each route - the same formula as
+        ``RRFFusion.fuse``.  A memory returned by several routes is merged
+        into one hit and boosted by every contribution.  Ties break by best
+        single-route rank, then route execution order, then memory_id, so
+        the result is deterministic.  The merged hit keeps the first
+        contributing route as its ``route`` label (the frozen port type only
+        allows single-route names) and records every contributing route,
+        rank and original score in metadata.
+        """
+        rrf_k = self._rrf_k()
+        # memory_id -> [rrf score, best rank, first route index, base hit,
+        #               {route: rank}, {route: original score}]
+        merged: dict[int, list[Any]] = {}
+        for route_index, (route, hits_) in enumerate(contributing):
+            seen_in_route: set[int] = set()
+            rank = 0
+            for hit in hits_:
+                if hit.memory_id in seen_in_route:
+                    continue  # within-route duplicate: first (best) wins
+                seen_in_route.add(hit.memory_id)
+                rank += 1
+                entry = merged.get(hit.memory_id)
+                if entry is None:
+                    entry = [0.0, rank, route_index, hit, {}, {}]
+                    merged[hit.memory_id] = entry
+                entry[0] += 1.0 / (rrf_k + rank)
+                entry[1] = min(entry[1], rank)
+                entry[4][route] = rank
+                entry[5][route] = hit.score
+
+        ordered = sorted(
+            merged.items(),
+            key=lambda item: (-item[1][0], item[1][1], item[1][2], item[0]),
+        )
+        fused: list[MemoryHit] = []
+        for _memory_id, (score, _best, _first, base, ranks, scores) in ordered:
+            metadata = dict(base.metadata or {})
+            metadata["fusion_routes"] = list(ranks)
+            metadata["fusion_ranks"] = dict(ranks)
+            metadata["fusion_route_scores"] = dict(scores)
+            fused.append(replace(base, score=score, metadata=metadata))
+        return fused
 
     def _vector_route(self):
         route = getattr(self.hybrid_retriever, "vector_retriever", None)

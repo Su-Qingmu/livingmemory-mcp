@@ -1276,6 +1276,8 @@ __all__ = [
     "graph_stats",
     "update_entry_vector_doc_ids",
     "list_vector_entries",
+    "list_vector_entry_ids",
+    "get_vector_entries",
 ]
 
 
@@ -1380,3 +1382,91 @@ async def graph_snapshot(
     visible = {node["id"] for node in nodes}
     edges = [e for e in edges if e["source"] in visible and e["target"] in visible]
     return {"nodes": nodes, "edges": edges}
+
+
+async def _vector_entry_clauses(store, conn, space_ids, persona_id, statuses):
+    clauses = ["e.vector_doc_id IS NOT NULL"]
+    params: list[Any] = []
+    scope_sql, scope_params = _scope_clause("e.session_id", space_ids)
+    if scope_sql:
+        clauses.append(scope_sql)
+        params.extend(scope_params)
+    if persona_id is not None:
+        clauses.append("e.persona_id = ?")
+        params.append(persona_id)
+    archived = await _archived_memory_exclusion(
+        store, conn, "e.source_memory_id", statuses
+    )
+    if archived is not None:
+        clause, clause_params = archived
+        clauses.append(clause)
+        params.extend(clause_params)
+    return clauses, params
+
+
+async def list_vector_entry_ids(
+    store: Any,
+    *,
+    space_ids: Sequence[str] | None = None,
+    persona_id: str | None = None,
+    statuses: Sequence[str] = ("active",),
+    tx: Any = None,
+) -> list[int]:
+    """In-scope graph vector_doc_ids only (P2 latency).
+
+    The graph vector route needs the allowed-id set before FAISS
+    top-k, but not every entry's content/metadata: fetching those for
+    the whole scope on every query dominated the route's local cost.
+    Details for the few hits are fetched afterwards via
+    :func:`get_vector_entries`.
+    """
+    conn = _read_conn(store, tx)
+    clauses, params = await _vector_entry_clauses(
+        store, conn, space_ids, persona_id, statuses
+    )
+    rows = await store._fetchall(
+        conn,
+        "SELECT e.vector_doc_id FROM graph_entries e WHERE "
+        + " AND ".join(clauses)
+        + " ORDER BY e.id ASC",
+        params,
+    )
+    return [int(row[0]) for row in rows]
+
+
+async def get_vector_entries(
+    store: Any,
+    vector_doc_ids: Sequence[int],
+    *,
+    space_ids: Sequence[str] | None = None,
+    persona_id: str | None = None,
+    statuses: Sequence[str] = ("active",),
+    tx: Any = None,
+) -> list[dict[str, Any]]:
+    """Graph vector entry details for specific vector_doc_ids, scoped."""
+    ids = [int(value) for value in vector_doc_ids]
+    if not ids:
+        return []
+    conn = _read_conn(store, tx)
+    clauses, params = await _vector_entry_clauses(
+        store, conn, space_ids, persona_id, statuses
+    )
+    placeholders = ",".join("?" * len(ids))
+    clauses.append(f"e.vector_doc_id IN ({placeholders})")
+    params.extend(ids)
+    rows = await store._fetchall(
+        conn,
+        "SELECT e.id, e.source_memory_id, e.vector_doc_id, e.content,"
+        " e.metadata FROM graph_entries e WHERE " + " AND ".join(clauses),
+        params,
+    )
+    return [
+        {
+            "entry_id": int(row[0]),
+            "source_memory_id": int(row[1]),
+            "vector_doc_id": int(row[2]),
+            "content": str(row[3] or ""),
+            "metadata": safe_json_dict(row[4]),
+        }
+        for row in rows
+    ]

@@ -2028,6 +2028,44 @@ class SQLiteDocumentStore:
         )
         return [int(row[0]) for row in rows]
 
+    async def list_graph_vector_entry_ids(
+        self,
+        *,
+        space_ids: Sequence[str] | None = None,
+        persona_id: str | None = None,
+        statuses: Sequence[str] = ("active",),
+        tx: TxHandle | None = None,
+    ) -> list[int]:
+        """In-scope graph vector_doc_ids only (P2 latency pre-filter)."""
+        self._ensure_open()
+        return await _graph_store.list_vector_entry_ids(
+            self,
+            space_ids=space_ids,
+            persona_id=persona_id,
+            statuses=statuses,
+            tx=tx,
+        )
+
+    async def get_graph_vector_entries(
+        self,
+        vector_doc_ids: Sequence[int],
+        *,
+        space_ids: Sequence[str] | None = None,
+        persona_id: str | None = None,
+        statuses: Sequence[str] = ("active",),
+        tx: TxHandle | None = None,
+    ) -> list[dict[str, Any]]:
+        """Graph vector entry details for hit ids, scope re-checked."""
+        self._ensure_open()
+        return await _graph_store.get_vector_entries(
+            self,
+            vector_doc_ids,
+            space_ids=space_ids,
+            persona_id=persona_id,
+            statuses=statuses,
+            tx=tx,
+        )
+
     async def update_graph_entry_vector_doc_ids(
         self,
         entry_vector_doc_ids: Mapping[int, int],

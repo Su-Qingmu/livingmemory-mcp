@@ -29,9 +29,11 @@ import hashlib
 import json
 import math
 import re
+import time
 import urllib.error
 import urllib.request
-from collections.abc import Sequence
+from collections import OrderedDict
+from collections.abc import Callable, Sequence
 from typing import Any, Protocol
 
 from livingmemory.ports.errors import (
@@ -226,6 +228,132 @@ class OpenAICompatEmbedder:
                 vector.append(number)
             vectors.append(vector)
         return vectors
+
+
+class CachingEmbeddingProvider:
+    """LRU + TTL + singleflight cache around an embedding provider (P2).
+
+    Why: one recall can embed the same query text twice (document
+    vector route + graph vector route), and repeated queries re-embed
+    identical text every time.  With a remote provider each call is
+    the dominant recall latency, so identical texts share one call:
+    concurrent duplicates join the in-flight request (singleflight),
+    later duplicates hit the cache until TTL expiry.
+
+    Keys are SHA-256(model + text) digests — raw text is never stored.
+    Errors are not cached.  ``max_size=0`` disables caching (but keeps
+    singleflight).  Algorithm parameters are untouched: cached vectors
+    are byte-identical to what the inner provider returned.
+    """
+
+    def __init__(
+        self,
+        inner: EmbeddingProvider,
+        *,
+        max_size: int = 512,
+        ttl_seconds: float = 300.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._inner = inner
+        self.model = inner.model
+        self._max_size = max(0, int(max_size))
+        self._ttl = float(ttl_seconds)
+        self._clock = clock
+        self._cache: OrderedDict[str, tuple[float, tuple[float, ...]]] = OrderedDict()
+        self._inflight: dict[str, asyncio.Future[tuple[float, ...]]] = {}
+        self._lock = asyncio.Lock()
+        self.cache_hits = 0
+        self.cache_misses = 0
+        self.singleflight_joins = 0
+
+    def get_dim(self) -> int:
+        return self._inner.get_dim()
+
+    def _key(self, text: str) -> str:
+        return hashlib.sha256((self.model + "\x00" + text).encode("utf-8")).hexdigest()
+
+    async def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
+        texts = [str(text) for text in texts]
+        if not texts:
+            return []
+        results: list[tuple[float, ...] | None] = [None] * len(texts)
+        # key -> (future we own, [positions]) for texts we must fetch;
+        # key -> [positions] for texts joining someone else's fetch.
+        owned: dict[str, tuple[asyncio.Future, list[int]]] = {}
+        joined: dict[str, tuple[asyncio.Future, list[int]]] = {}
+        async with self._lock:
+            now = self._clock()
+            for position, text in enumerate(texts):
+                key = self._key(text)
+                cached = self._cache.get(key)
+                if cached is not None and cached[0] > now:
+                    self._cache.move_to_end(key)
+                    results[position] = cached[1]
+                    self.cache_hits += 1
+                    continue
+                if cached is not None:
+                    del self._cache[key]
+                if key in owned:
+                    owned[key][1].append(position)
+                    self.singleflight_joins += 1
+                    continue
+                if key in joined:
+                    joined[key][1].append(position)
+                    self.singleflight_joins += 1
+                    continue
+                future = self._inflight.get(key)
+                if future is not None:
+                    joined[key] = (future, [position])
+                    self.singleflight_joins += 1
+                    continue
+                future = asyncio.get_running_loop().create_future()
+                # Retrieve exceptions even when nobody joined, so an
+                # owner-only failure does not log "never retrieved";
+                # awaiters still see the exception via the future.
+                future.add_done_callback(
+                    lambda done: None if done.cancelled() else done.exception()
+                )
+                self._inflight[key] = future
+                owned[key] = (future, [position])
+                self.cache_misses += 1
+        if owned:
+            fetch_texts = [texts[positions[0]] for _f, positions in owned.values()]
+            try:
+                vectors = await self._inner.embed_texts(fetch_texts)
+                if len(vectors) != len(fetch_texts):
+                    raise DataIntegrityError(
+                        "embedding provider returned mismatched vector count"
+                    )
+            except BaseException as exc:
+                async with self._lock:
+                    for key, (future, _positions) in owned.items():
+                        self._inflight.pop(key, None)
+                        if not future.done():
+                            future.set_exception(exc)
+                raise
+            async with self._lock:
+                expires = self._clock() + self._ttl
+                for (key, (future, positions)), vector in zip(
+                    owned.items(), vectors, strict=True
+                ):
+                    frozen = tuple(float(value) for value in vector)
+                    if self._max_size > 0 and self._ttl > 0:
+                        self._cache[key] = (expires, frozen)
+                        self._cache.move_to_end(key)
+                        while len(self._cache) > self._max_size:
+                            self._cache.popitem(last=False)
+                    self._inflight.pop(key, None)
+                    if not future.done():
+                        future.set_result(frozen)
+                    for position in positions:
+                        results[position] = frozen
+        for _key, (future, positions) in joined.items():
+            frozen = await future
+            for position in positions:
+                results[position] = frozen
+        if any(vector is None for vector in results):  # pragma: no cover
+            raise DataIntegrityError("embedding cache lost a vector")
+        return [list(vector) for vector in results if vector is not None]
 
 
 # ---------------------------------------------------------------------------

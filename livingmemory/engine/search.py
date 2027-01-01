@@ -18,6 +18,7 @@ with the same RRF constant the hybrid retriever uses (``rrf_k``, default
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import inspect
@@ -181,7 +182,17 @@ class MemorySearch:
         # [:k] silently starved every route after the first.
         route_candidates: list[tuple[str, list[MemoryHit]]] = []
 
-        if "hybrid" in routes and self.hybrid_retriever is not None:
+        # Routes run concurrently (P2 latency): hybrid's internal
+        # bm25+vector legs already gathered, but hybrid vs graph (and
+        # explicit bm25 vs vector vs graph) used to run back to back,
+        # serializing two embedding calls.  Candidate order, fusion
+        # and error semantics are unchanged: results are reassembled
+        # in route order and the first route-order exception re-raises
+        # after every route settles.  Optional per-route timeout
+        # (config route_timeout_seconds, unset = no extra timeout
+        # beyond the hybrid/graph internal retrieval timeout) degrades
+        # a slow route to empty instead of failing the recall.
+        async def _run_hybrid() -> tuple[str, list[MemoryHit]]:
             hybrid_results = await self.hybrid_retriever.search(
                 ctx,
                 spec.query,
@@ -192,78 +203,62 @@ class MemorySearch:
                 route_counts=route_counts,
                 statuses=statuses,
             )
-            route_candidates.append(
-                (
-                    "hybrid",
-                    [
-                        MemoryHit(
-                            memory_id=item.doc_id,
-                            text=item.content,
-                            score=item.final_score,
-                            route="hybrid",
-                            metadata=dict(item.metadata),
-                        )
-                        for item in hybrid_results
-                    ],
+            hits_ = [
+                MemoryHit(
+                    memory_id=item.doc_id,
+                    text=item.content,
+                    score=item.final_score,
+                    route="hybrid",
+                    metadata=dict(item.metadata),
                 )
-            )
-            route_counts["hybrid"] = len(route_candidates[-1][1])
-        else:
-            if "bm25" in routes:
-                bm25_results = await self.bm25_retriever.search(
-                    ctx,
-                    spec.query,
-                    limit=max(spec.k, spec.k * 3),
-                    space_ids=spaces,
-                    persona_id=spec.persona_id,
-                    statuses=statuses,
-                )
-                route_counts["bm25"] = len(bm25_results)
-                route_candidates.append(
-                    (
-                        "bm25",
-                        [
-                            MemoryHit(
-                                memory_id=item.doc_id,
-                                text=item.content,
-                                score=item.score,
-                                route="bm25",
-                                metadata=dict(item.metadata),
-                            )
-                            for item in bm25_results
-                        ],
-                    )
-                )
-            if "vector" in routes:
-                if not self.vector_enabled:
-                    logger.info("[Search] 向量索引未启用，向量路线降级")
-                else:
-                    vector_results = await self._vector_route().search(
-                        ctx,
-                        spec.query,
-                        limit=max(spec.k, spec.k * 3),
-                        space_ids=spaces,
-                        persona_id=spec.persona_id,
-                        statuses=statuses,
-                    )
-                    route_counts["vector"] = len(vector_results)
-                    route_candidates.append(
-                        (
-                            "vector",
-                            [
-                                MemoryHit(
-                                    memory_id=item.doc_id,
-                                    text=item.content,
-                                    score=item.score,
-                                    route="vector",
-                                    metadata=dict(item.metadata),
-                                )
-                                for item in vector_results
-                            ],
-                        )
-                    )
+                for item in hybrid_results
+            ]
+            route_counts["hybrid"] = len(hits_)
+            return "hybrid", hits_
 
-        if "graph" in routes:
+        async def _run_bm25() -> tuple[str, list[MemoryHit]]:
+            bm25_results = await self.bm25_retriever.search(
+                ctx,
+                spec.query,
+                limit=max(spec.k, spec.k * 3),
+                space_ids=spaces,
+                persona_id=spec.persona_id,
+                statuses=statuses,
+            )
+            route_counts["bm25"] = len(bm25_results)
+            return "bm25", [
+                MemoryHit(
+                    memory_id=item.doc_id,
+                    text=item.content,
+                    score=item.score,
+                    route="bm25",
+                    metadata=dict(item.metadata),
+                )
+                for item in bm25_results
+            ]
+
+        async def _run_vector() -> tuple[str, list[MemoryHit]]:
+            vector_results = await self._vector_route().search(
+                ctx,
+                spec.query,
+                limit=max(spec.k, spec.k * 3),
+                space_ids=spaces,
+                persona_id=spec.persona_id,
+                statuses=statuses,
+            )
+            route_counts["vector"] = len(vector_results)
+            return "vector", [
+                MemoryHit(
+                    memory_id=item.doc_id,
+                    text=item.content,
+                    score=item.score,
+                    route="vector",
+                    metadata=dict(item.metadata),
+                )
+                for item in vector_results
+            ]
+
+        async def _run_graph() -> tuple[str, list[MemoryHit]]:
             graph_results = await self.graph_retriever.search(
                 spec.query,
                 k=max(spec.k, spec.k * 3),
@@ -273,21 +268,59 @@ class MemorySearch:
                 statuses=statuses,
             )
             route_counts["graph"] = len(graph_results)
-            route_candidates.append(
-                (
-                    "graph",
-                    [
-                        MemoryHit(
-                            memory_id=item.doc_id,
-                            text=item.content,
-                            score=item.final_score,
-                            route="graph",
-                            metadata=dict(item.metadata),
-                        )
-                        for item in graph_results
-                    ],
+            return "graph", [
+                MemoryHit(
+                    memory_id=item.doc_id,
+                    text=item.content,
+                    score=item.final_score,
+                    route="graph",
+                    metadata=dict(item.metadata),
                 )
-            )
+                for item in graph_results
+            ]
+
+        route_jobs: list[tuple[str, Any]] = []
+        if "hybrid" in routes and self.hybrid_retriever is not None:
+            route_jobs.append(("hybrid", _run_hybrid()))
+        else:
+            if "bm25" in routes:
+                route_jobs.append(("bm25", _run_bm25()))
+            if "vector" in routes:
+                if not self.vector_enabled:
+                    logger.info("[Search] 向量索引未启用，向量路线降级")
+                else:
+                    route_jobs.append(("vector", _run_vector()))
+        if "graph" in routes:
+            route_jobs.append(("graph", _run_graph()))
+
+        timeout = self.config.get("route_timeout_seconds")
+        if timeout is not None:
+            try:
+                timeout = float(timeout)
+            except (TypeError, ValueError):
+                timeout = None
+            if timeout is not None and timeout <= 0:
+                timeout = None
+
+        async def _with_timeout(name: str, coro: Any) -> tuple[str, list[MemoryHit]]:
+            if timeout is None:
+                return await coro
+            try:
+                return await asyncio.wait_for(coro, timeout=timeout)
+            except asyncio.TimeoutError:
+                logger.warning("[Search] 路线 %s 超时 %.3gs，已降级为空", name, timeout)
+                diagnostics.setdefault("route_timeouts", []).append(name)
+                route_counts[name] = 0
+                return name, []
+
+        settled = await asyncio.gather(
+            *(_with_timeout(name, coro) for name, coro in route_jobs),
+            return_exceptions=True,
+        )
+        for outcome in settled:
+            if isinstance(outcome, BaseException):
+                raise outcome
+        route_candidates = list(settled)  # type: ignore[arg-type]
 
         # -- hydrate the authoritative row fields (space / time / importance) --
         all_ids = list(
@@ -430,11 +463,13 @@ class MemorySearch:
         excluded = set(spec.exclude_ids or ())
         second: list[MemoryHit] = []
         used_entities: list[str] = []
-        for entity in entities[:MAX_ENTITY_QUERIES]:
-            if len(second) >= spec.k:
-                break
-            try:
-                results = await self.bm25_retriever.search(
+        # Entity queries are independent: run them concurrently (P2),
+        # then merge in entity order with the same caps/noise gate and
+        # the same stop-on-first-failure outcome as the serial loop.
+        entity_batch = entities[:MAX_ENTITY_QUERIES]
+        settled = await asyncio.gather(
+            *(
+                self.bm25_retriever.search(
                     ctx,
                     entity,
                     limit=spec.k,
@@ -442,9 +477,20 @@ class MemorySearch:
                     persona_id=spec.persona_id,
                     statuses=statuses,
                 )
-            except Exception:
-                logger.warning("[Search] aggregate 二跳失败，已跳过", exc_info=True)
+                for entity in entity_batch
+            ),
+            return_exceptions=True,
+        )
+        for entity, outcome in zip(entity_batch, settled, strict=True):
+            if len(second) >= spec.k:
                 break
+            if isinstance(outcome, BaseException):
+                logger.warning(
+                    "[Search] aggregate 二跳失败，已跳过",
+                    exc_info=outcome if isinstance(outcome, Exception) else None,
+                )
+                break
+            results = outcome
             added_for_entity = 0
             for item in results:
                 if item.doc_id in known or item.doc_id in excluded:

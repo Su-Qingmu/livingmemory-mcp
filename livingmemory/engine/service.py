@@ -42,6 +42,7 @@ from livingmemory.kernel.text_processor import TextProcessor
 from livingmemory.logging import logger
 from livingmemory.storage import create_document_store
 from livingmemory.vector import (
+    CachingEmbeddingProvider,
     FaissVectorIndex,
     FileGenerationStore,
     provider_from_config,
@@ -71,6 +72,18 @@ class MemoryService:
         provider = embedding_provider
         if provider is None:
             provider = provider_from_config(self.config)
+        if provider is not None and not isinstance(provider, CachingEmbeddingProvider):
+            # P2: one recall may embed the same query twice (document
+            # vector + graph vector routes); cache + singleflight share
+            # one provider call.  embedding_cache_size=0 keeps
+            # singleflight only; embedding_cache_ttl_seconds<=0 too.
+            provider = CachingEmbeddingProvider(
+                provider,
+                max_size=int(self.config.get("embedding_cache_size", 512)),
+                ttl_seconds=float(
+                    self.config.get("embedding_cache_ttl_seconds", 300.0)
+                ),
+            )
         self._embedding_provider = provider
         data_dir = vector_data_dir or os.path.join(
             os.path.dirname(os.path.abspath(db_path)) or ".", "vector"

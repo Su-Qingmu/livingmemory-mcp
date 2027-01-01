@@ -15,6 +15,7 @@ Gate rules honoured here:
 from __future__ import annotations
 
 from .embedding import (
+    CachingEmbeddingProvider,
     EmbeddingProvider,
     HashingEmbedder,
     OpenAICompatEmbedder,
@@ -25,6 +26,7 @@ from .faiss_index import FaissVectorIndex
 from .generations import FileGenerationStore
 
 __all__ = [
+    "CachingEmbeddingProvider",
     "EmbeddingProvider",
     "FaissVectorIndex",
     "FileGenerationStore",

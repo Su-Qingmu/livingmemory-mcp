@@ -25,6 +25,7 @@ adjacent bigrams).
 
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 from dataclasses import dataclass
@@ -123,56 +124,80 @@ class GraphKeywordRetriever:
         escaped_tokens = ['"' + token.replace('"', '""') + '"' for token in fts_terms]
         fts_query = " OR ".join(escaped_tokens)
 
-        try:
-            direct_hits = await measure(
-                "fts",
-                self.store.search_graph_entries(
-                    fts_query,
+        # Direct FTS and node matching are independent (P2 latency):
+        # run concurrently, keep the FTS-failure degradation and the
+        # node-error propagation exactly as the serial version.
+        async def _direct() -> list[dict[str, Any]]:
+            try:
+                return await measure(
+                    "fts",
+                    self.store.search_graph_entries(
+                        fts_query,
+                        limit=max(limit * 3, 12),
+                        space_ids=space_ids,
+                        persona_id=persona_id,
+                        statuses=statuses,
+                    ),
+                )
+            except Exception as exc:
+                # Node expansion remains usable if FTS is unavailable.
+                logger.warning("Graph FTS failed (%s): %s", type(exc).__name__, exc)
+                if stages is not None:
+                    stages["fts"]["error_type"] = type(exc).__name__
+                return []
+
+        direct_hits, matched_node_ids = await asyncio.gather(
+            _direct(),
+            measure(
+                "nodes",
+                self.store.search_graph_node_ids(
+                    tokens,
                     limit=max(limit * 3, 12),
                     space_ids=space_ids,
                     persona_id=persona_id,
                     statuses=statuses,
                 ),
-            )
-        except Exception as exc:
-            # Node expansion remains usable if the FTS index is unavailable.
-            logger.warning("Graph FTS failed (%s): %s", type(exc).__name__, exc)
-            if stages is not None:
-                stages["fts"]["error_type"] = type(exc).__name__
-            direct_hits = []
-        matched_node_ids = await measure(
-            "nodes",
-            self.store.search_graph_node_ids(
-                tokens,
-                limit=max(limit * 3, 12),
-                space_ids=space_ids,
-                persona_id=persona_id,
-                statuses=statuses,
             ),
         )
         expansion_limit = max(self.expansion_limit, limit * 3)
-        expansion_hits = await measure(
-            "entries",
-            self.store.list_graph_entries_for_nodes(
-                matched_node_ids,
-                limit=expansion_limit,
-                space_ids=space_ids,
-                persona_id=persona_id,
-            ),
-        )
         edge_neighbor_hits: list[dict[str, Any]] = []
         second_hop_hits: list[dict[str, Any]] = []
         if matched_node_ids:
-            first_hop_node_ids = await measure(
-                "neighbors",
-                self.store.list_graph_neighbor_node_ids(
+            # Entry expansion and neighbour lookup both depend only on
+            # the matched nodes: concurrent, same limits/order.
+            expansion_hits, first_hop_node_ids = await asyncio.gather(
+                measure(
+                    "entries",
+                    self.store.list_graph_entries_for_nodes(
+                        matched_node_ids,
+                        limit=expansion_limit,
+                        space_ids=space_ids,
+                        persona_id=persona_id,
+                    ),
+                ),
+                measure(
+                    "neighbors",
+                    self.store.list_graph_neighbor_node_ids(
+                        matched_node_ids,
+                        limit=expansion_limit,
+                        space_ids=space_ids,
+                        persona_id=persona_id,
+                        statuses=statuses,
+                    ),
+                ),
+            )
+        else:
+            expansion_hits = await measure(
+                "entries",
+                self.store.list_graph_entries_for_nodes(
                     matched_node_ids,
                     limit=expansion_limit,
                     space_ids=space_ids,
                     persona_id=persona_id,
-                    statuses=statuses,
                 ),
             )
+            first_hop_node_ids = []
+        if matched_node_ids:
             edge_neighbor_hits = await measure(
                 "neighbor_entries",
                 self.store.list_graph_entries_for_nodes(

@@ -184,18 +184,48 @@ class GraphVectorRetriever:
             return []
         if space_ids is not None and len(space_ids) == 0:
             return []
-        rows = await self.store.list_graph_vector_entries(
-            space_ids=space_ids, persona_id=persona_id, statuses=statuses
-        )
-        if not rows:
-            return []
+        # P2 latency: ids-only scope pre-filter, details only for hits
+        # (fetching every in-scope entry's content/metadata per query
+        # dominated this leg's local cost).  Stores without the ids
+        # method fall back to the full listing, same semantics.
+        list_ids = getattr(self.store, "list_graph_vector_entry_ids", None)
+        if list_ids is not None:
+            allowed_ids = set(
+                await list_ids(
+                    space_ids=space_ids,
+                    persona_id=persona_id,
+                    statuses=statuses,
+                )
+            )
+            if not allowed_ids:
+                return []
+            prefix = str(self.config.get("embedding_query_prefix") or "")
+            hits = await self.vector_index.search_by_text(
+                prefix + query,
+                k=max(1, k),
+                allowed_ids=allowed_ids,
+            )
+            if not hits:
+                return []
+            rows = await self.store.get_graph_vector_entries(
+                [int(hit.memory_id) for hit in hits],
+                space_ids=space_ids,
+                persona_id=persona_id,
+                statuses=statuses,
+            )
+        else:  # pragma: no cover - foreign store fallback
+            rows = await self.store.list_graph_vector_entries(
+                space_ids=space_ids, persona_id=persona_id, statuses=statuses
+            )
+            if not rows:
+                return []
+            prefix = str(self.config.get("embedding_query_prefix") or "")
+            hits = await self.vector_index.search_by_text(
+                prefix + query,
+                k=max(1, k),
+                allowed_ids={int(row["vector_doc_id"]) for row in rows},
+            )
         by_vector_id = {int(row["vector_doc_id"]): row for row in rows}
-        prefix = str(self.config.get("embedding_query_prefix") or "")
-        hits = await self.vector_index.search_by_text(
-            prefix + query,
-            k=max(1, k),
-            allowed_ids=set(by_vector_id),
-        )
         results: list[GraphVectorResult] = []
         for hit in hits:
             row = by_vector_id.get(int(hit.memory_id))

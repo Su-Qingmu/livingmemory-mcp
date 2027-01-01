@@ -76,3 +76,72 @@
 - **未真机**：ZeroTier 网络本身（成员授权、隧道加密、防火墙、
   跨机延迟/断线重连、三台真实框架客户端配置）未验证。真机步骤
   清单见 `multi-agent-beta.md` 追加节，照单执行后把结果回填。
+
+## 3. 召回延迟优化
+
+热点剖析（本地合成语料，见下口径）：
+
+- BM25 路约 5ms，不是瓶颈；呈现层（evidence 压缩/premise 标注/
+  due 浮现门控）本地可忽略（重复查询整路 27ms 里 graph keyword
+  占大头）。
+- embedding 调用是主导项：hybrid+graph 一次召回要 embed 同一
+  query 两次（document vector + graph vector），且两路此前串行，
+  等于两次远程调用背靠背。测评口径 mean 1.71s（含 embedding）
+  与本地剖析一致指向远程 embedding 耗时，本地无法复现其绝对值。
+- graph keyword 的 FTS + 节点匹配各约 19ms 墙钟（单 aiosqlite
+  连接串行化，并行发查询不降墙钟）；graph vector 每查全量拉
+  in-scope entries 的 content/metadata（600 条约 9ms，ids-only
+  约 1ms）。
+
+移植层优化（不改算法参数：RRF k、候选倍数、权重、TTL 均未动）：
+
+- `CachingEmbeddingProvider`（`vector/embedding.py`，service 组合
+  根默认包装）：LRU 512 + TTL 300s + singleflight，key 为
+  SHA-256(model+text) 不存原文，错误不缓存。同一 query 的两条
+  vector 腿并发时只发一次 provider 调用；重复查询直接命中。
+  配置 `embedding_cache_size` / `embedding_cache_ttl_seconds`。
+- `MemorySearch.search` 各路并发（hybrid vs graph、显式
+  bm25/vector/graph），结果按 route 顺序重组、融合与异常语义
+  不变（首个 route 序异常在全部 settle 后抛出）。可选
+  `route_timeout_seconds`：超时路线降级为空并记 diagnostics
+  `route_timeouts`；默认不设（不改变既有超时行为，hybrid/graph
+  内部已有 retrieval timeout）。
+- aggregate 二跳实体查询并发后按实体序合并（上限/噪声门控/
+  首失败停止语义不变）；graph keyword 的 FTS 与节点匹配、
+  entries 展开与邻居查询并发。
+- graph vector 改 ids-only scope 预过滤 + 命中后按 id 取详情
+  （`storage/graph_store.list_vector_entry_ids/get_vector_entries`，
+  SQL 仍只在 storage 层），scope 语义与全量版一致并在取详情时
+  复核。
+
+基准（`scripts/bench_recall_latency.py`，口径：本地合成虚构语料
+600 条、单 namespace、k=5、builtin 分词、HashingEmbedder +
+人为固定延迟 120ms/次调用模拟远程 embedding、每 phase 30 个
+互不相同查询串行单发；与测评 1.71s 口径不可直接比较）：
+
+| routes | 优化前 mean | 优化后 mean | embedding 调用/30 查询 |
+| --- | --- | --- | --- |
+| bm25 | 5.31ms | 6.59ms | 0 → 0 |
+| hybrid | 130.27ms | 130.39ms | 30 → 30 |
+| hybrid+graph | 266.84ms | 132.45ms（-50%） | 60 → 30 |
+| graph | 137.92ms | 143.10ms | 30 → 30 |
+| hybrid+graph 重复查询 | — | 27.30ms | 0（全缓存命中） |
+
+p50/p95 同步减半（hybrid+graph p50 266.42→132.19ms，
+p95 270.14→133.57ms），hits 总数不变（每 phase 150）。
+bm25/graph 单路小幅波动为本机噪声+查询盐差异，未声称优化。
+
+测试：`tests_new/engine/test_recall_latency.py` 5 项
+（singleflight 合并、缓存命中/批量部分命中、TTL/LRU 淘汰、
+错误不缓存、hybrid+graph 并发墙钟、route 超时降级、route
+异常仍传播）。
+
+未达/限制：
+
+- 真实远程 embedding 的绝对延迟未实测（无真实 key）；本地
+  120ms 为模拟值，优化收益随真实单次调用耗时等比放大。
+- `touch_access` 访问计数写、各路重复 `get_many` 水合、
+  allowed_ids 全量 id 扫描（600 条约 1ms，随语料线性增长）
+  未动：前两者改语义/需请求级缓存设计，后者需失效策略，
+  留待有真实大语料数据再定。
+- graph keyword FTS 候选成本未动（改 limit 属算法参数）。

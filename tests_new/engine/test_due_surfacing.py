@@ -5,9 +5,9 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import pytest
+
 from livingmemory.engine.due import due_relation, extract_due
 from livingmemory.ports.types import MemoryWrite
-
 from tests_new.engine.conftest import make_ctx
 
 TZ8 = timezone(timedelta(hours=8))
@@ -157,3 +157,49 @@ async def test_due_surfacing_respects_space_and_k(service):
     )
     assert len(result_a.hits) == 1
     assert result_a.hits[0].metadata["lm_due_surface"]["relation"] == "due_today"
+
+
+def test_festival_next_month_and_recurring():
+    # Anchor 2026-09-01 (Tue, +08).
+    assert _extract("他们队元宵那天要在广场上台表演")[0]["due_date"] == "2027-02-20"
+    assert _extract("下个月3号是一诺生日，想寄点甜的给她")[0]["due_date"] == (
+        "2026-10-03"
+    )
+    assert _extract("一诺生日下个月三号，打算寄礼盒")[0]["due_date"] == "2026-10-03"
+    assert _extract("约了下周二晚上再视频一次")[0]["due_date"] == "2026-09-08"
+    assert _extract("这周日早上八点楼下碰头")[0]["due_date"] == "2026-09-06"
+    assert _extract("月底前每人交一份述职小结")[0]["due_date"] == "2026-09-30"
+    entries = _extract("她每周三晚上去学校咨询中心实习")
+    assert entries[0]["due_date"] == "2026-09-02"
+    assert entries[0]["recurrence"] == "weekly"
+    # Recurring relation rolls forward to the next Wednesday.
+    later = datetime(2026, 9, 16, 9, 0, tzinfo=TZ8).timestamp()
+    assert due_relation(entries[0], later) == "due_today"
+
+
+def test_past_weekday_and_today_narration_not_extracted():
+    assert _extract("上周五知遥生日，我都差点忘了") == []
+    assert _extract("今天开会发木，中间还夹着改图的事") == []
+    assert _extract("今天这一整天，从早上开会到下午改图") == []
+
+
+@pytest.mark.asyncio
+async def test_topical_question_not_displaced_by_due(service):
+    ctx = make_ctx()
+    await service.writer.write(
+        ctx,
+        MemoryWrite(
+            text="提醒我明天交房租",
+            space_id="space-a",
+            observed_at=ANCHOR.timestamp(),
+        ),
+    )
+    await service.writer.write(
+        ctx, MemoryWrite(text="汤团的铃铛项圈叫小铃铛", space_id="space-a")
+    )
+    due_day = datetime(2026, 9, 2, 8, 0, tzinfo=TZ8).timestamp()
+    result = await service.recall.recall(
+        ctx, "汤团的铃铛项圈叫什么名字", k=5, space_ids=("space-a",), now=due_day
+    )
+    assert all("lm_due_surface" not in hit.metadata for hit in result.hits)
+    assert "铃铛项圈" in result.hits[0].text

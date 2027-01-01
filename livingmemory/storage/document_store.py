@@ -1183,7 +1183,8 @@ class SQLiteDocumentStore:
             f"WHERE status = 'active' AND space_id IN ({placeholders}) "
             "AND EXISTS (SELECT 1 FROM json_each("
             "json_extract(metadata, '$.lm_due')) AS due "
-            "WHERE json_extract(due.value, '$.due_date') BETWEEN ? AND ?) "
+            "WHERE json_extract(due.value, '$.due_date') BETWEEN ? AND ? "
+            "OR json_extract(due.value, '$.recurrence') = 'weekly') "
             "ORDER BY created_at DESC, id DESC LIMIT ?",
             (*space_ids, date_from, date_to, int(limit)),
         )

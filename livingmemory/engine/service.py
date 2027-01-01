@@ -23,6 +23,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
+from livingmemory.engine.lifecycle import LifecycleScheduler
 from livingmemory.engine.retrieval.bm25_retriever import BM25Retriever
 from livingmemory.engine.retrieval.graph_keyword_retriever import (
     GraphKeywordRetriever,
@@ -34,7 +35,6 @@ from livingmemory.engine.retrieval.graph_vector_retriever import (
 from livingmemory.engine.retrieval.hybrid_retriever import HybridRetriever
 from livingmemory.engine.retrieval.rrf_fusion import RRFFusion
 from livingmemory.engine.retrieval.vector_retriever import VectorRoute
-from livingmemory.engine.lifecycle import LifecycleScheduler
 from livingmemory.engine.search import MemoryRecall, MemorySearch
 from livingmemory.engine.write import MemoryWriter
 from livingmemory.kernel.graph_extractor import GraphExtractor

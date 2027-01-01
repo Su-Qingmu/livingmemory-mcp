@@ -5,8 +5,8 @@ from __future__ import annotations
 import time
 
 import pytest
-from livingmemory.ports.types import MemoryDoc, MemoryWrite
 
+from livingmemory.ports.types import MemoryDoc, MemoryWrite
 from tests_new.engine.conftest import make_ctx
 
 

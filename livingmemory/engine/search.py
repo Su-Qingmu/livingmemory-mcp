@@ -24,9 +24,9 @@ import inspect
 import json
 import math
 import time
-from datetime import date, datetime, timedelta, timezone
 from collections.abc import Sequence
 from dataclasses import replace
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from livingmemory.engine.aggregate import (
@@ -34,7 +34,7 @@ from livingmemory.engine.aggregate import (
     extract_entities,
     has_aggregate_intent,
 )
-from livingmemory.engine.due import due_relation, has_due_intent
+from livingmemory.engine.due import due_relation, has_due_intent, should_surface_due
 from livingmemory.engine.evidence import compress_text, estimate_tokens
 from livingmemory.engine.premise import annotate_premise
 from livingmemory.engine.retrieval.rrf_fusion import RRFFusion
@@ -553,6 +553,8 @@ class MemorySearch:
         if self.config.get("due_surfacing", True) is False:
             return hits
         if spec.time_range is not None:
+            return hits
+        if not should_surface_due(spec.query or ""):
             return hits
         lister = getattr(self.store, "list_due_documents", None)
         if lister is None:

@@ -35,6 +35,8 @@ _CUE_RE = re.compile(
     r"要交|得交|交作业|交报告|交房租|还款|缴费|交费|开会|会议|面试|考试|"
     r"体检|复查|取快递|取件|送去|送到|去拿|还书|还钱|付尾款|付款|"
     r"生日|纪念日|出发|航班|火车|高铁|check-?in|入住|退房|"
+    r"约了|约好|碰头|见面|打算|计划|实习|表演|上台|寄给|寄出|提交|"
+    r"交一份|交个|要去|得去|别主动|别问|满一百|"
     r"remind|deadline|due\b|appointment|scheduled|submit|pay\b|meeting|"
     r"don't forget|do not forget|remember to",
     re.IGNORECASE,
@@ -48,7 +50,7 @@ _ISO_TS_RE = re.compile(
     r"(\d{4})-(\d{1,2})-(\d{1,2})[T ](\d{1,2}):(\d{2})(?::(\d{2}))?"
     r"\s*(Z|[+-]\d{2}:?\d{2})?"
 )
-_SENTENCE_RE = re.compile(r"[^。！？!?\n;；]+[。！？!?;；]?")
+_SENTENCE_RE = re.compile(r"[^。！？!?\n;；，,、]+[。！？!?;；，,、]?")
 
 _CN_DIGITS = {
     "零": 0,
@@ -99,6 +101,53 @@ _EN_MONTH = {
     "oct": 10,
     "nov": 11,
     "dec": 12,
+}
+
+
+# Lunar festival dates (Gregorian) - deterministic lookup, 2025-2028.
+_FESTIVALS: dict[str, dict[int, date]] = {
+    "春节": {
+        2025: date(2025, 1, 29),
+        2026: date(2026, 2, 17),
+        2027: date(2027, 2, 6),
+        2028: date(2028, 1, 26),
+    },
+    "除夕": {
+        2025: date(2025, 1, 28),
+        2026: date(2026, 2, 16),
+        2027: date(2027, 2, 5),
+        2028: date(2028, 1, 25),
+    },
+    "元宵": {
+        2025: date(2025, 2, 12),
+        2026: date(2026, 3, 3),
+        2027: date(2027, 2, 20),
+        2028: date(2028, 2, 9),
+    },
+    "端午": {
+        2025: date(2025, 5, 31),
+        2026: date(2026, 6, 19),
+        2027: date(2027, 6, 9),
+        2028: date(2028, 5, 28),
+    },
+    "七夕": {
+        2025: date(2025, 8, 29),
+        2026: date(2026, 8, 19),
+        2027: date(2027, 8, 8),
+        2028: date(2028, 8, 26),
+    },
+    "中秋": {
+        2025: date(2025, 10, 6),
+        2026: date(2026, 9, 25),
+        2027: date(2027, 9, 15),
+        2028: date(2028, 10, 3),
+    },
+    "重阳": {
+        2025: date(2025, 10, 29),
+        2026: date(2026, 10, 18),
+        2027: date(2027, 10, 8),
+        2028: date(2028, 10, 26),
+    },
 }
 
 
@@ -250,11 +299,8 @@ def _dates_in_sentence(sentence: str, anchor: datetime) -> list[date]:
         ("明天", 1),
         ("明早", 1),
         ("明晚", 1),
-        ("今天", 0),
         ("今晚", 0),
-        ("今早", 0),
         ("tomorrow", 1),
-        ("today", 0),
         ("tonight", 0),
     ):
         if word in sentence.lower():
@@ -274,7 +320,8 @@ def _dates_in_sentence(sentence: str, anchor: datetime) -> list[date]:
 
     # Weekdays.
     for m in re.finditer(
-        r"(下下周|下周|下星期|这周|本周|周|星期)([一二三四五六日天])", sentence
+        r"(下下周|下周|下星期|这周|本周|(?<!上)周|(?<!上)星期)([一二三四五六日天])",
+        sentence,
     ):
         prefix, weekday = m.group(1), _WEEKDAY[m.group(2)]
         if prefix == "下下周":
@@ -312,6 +359,30 @@ def _dates_in_sentence(sentence: str, anchor: datetime) -> list[date]:
                 month += 1
                 if month > 12:
                     month, year = 1, year + 1
+    # Next/this month day-of-month (Arabic or Chinese numerals).
+    for m in re.finditer(
+        r"(下个月|下月|这个月|本月)([0-9一二三四五六七八九十]{1,3})[号日]", sentence
+    ):
+        day = _cn_number(m.group(2))
+        if day is None or not 1 <= day <= 31:
+            continue
+        year, month = today.year, today.month
+        if m.group(1) in ("下个月", "下月"):
+            month += 1
+            if month > 12:
+                month, year = 1, year + 1
+        try:
+            add(date(year, month, day))
+        except ValueError:
+            continue
+    # Lunar festivals (deterministic table; next occurrence on/after anchor).
+    for name, month_day in _FESTIVALS.items():
+        if name in sentence:
+            for year in (today.year, today.year + 1):
+                candidate = month_day.get(year)
+                if candidate is not None and candidate >= today:
+                    add(candidate)
+                    break
     if "月底" in sentence:
         if today.month == 12:
             add(date(today.year, 12, 31))
@@ -362,16 +433,17 @@ def extract_due(
                 due_at = datetime(
                     due.year, due.month, due.day, tzinfo=anchor.tzinfo
                 ).timestamp()
-                entries.append(
-                    {
-                        "due_date": due.isoformat(),
-                        "due_at": due_at,
-                        "commitment": sentence[:200],
-                        "anchor_date": anchor.date().isoformat(),
-                        "tz_offset_minutes": offset_minutes,
-                        "source": "deterministic",
-                    }
-                )
+                entry = {
+                    "due_date": due.isoformat(),
+                    "due_at": due_at,
+                    "commitment": sentence[:200],
+                    "anchor_date": anchor.date().isoformat(),
+                    "tz_offset_minutes": offset_minutes,
+                    "source": "deterministic",
+                }
+                if re.search(r"每(周|星期)[一二三四五六日天]", sentence):
+                    entry["recurrence"] = "weekly"
+                entries.append(entry)
                 if len(entries) >= MAX_DUE_PER_MEMORY:
                     return entries
     return entries
@@ -405,6 +477,12 @@ def due_relation(entry: dict[str, Any], now: float) -> str | None:
         else _local_tz()
     )
     today = datetime.fromtimestamp(now, tz=timezone.utc).astimezone(tz).date()
+    if entry.get("recurrence") == "weekly" and due < today:
+        # Roll a recurring weekly commitment to its next occurrence.
+        weeks = (today - due).days // 7
+        due = due + timedelta(days=7 * weeks)
+        if due < today:
+            due = due + timedelta(days=7)
     delta = (due - today).days
     if delta < 0:
         return "overdue"
@@ -413,3 +491,28 @@ def due_relation(entry: dict[str, Any], now: float) -> str | None:
     if delta == 1:
         return "due_tomorrow"
     return "upcoming"
+
+
+_GREETING_RE = re.compile(
+    r"^\s*(早|早上好|上午好|下午好|晚上好|晚安|你好|在吗|刚醒|洗完澡|"
+    r"好困|想睡|hi\b|hello\b|hey\b|good morning|good night)",
+    re.IGNORECASE,
+)
+_INTERROGATIVE_RE = re.compile(
+    r"什么|怎么|为什么|哪|吗|多少|几|谁|何时|when|what|how|which|who"
+)
+
+
+def should_surface_due(query: str) -> bool:
+    """Proactive surfacing gate: greetings / due intent / short non-questions.
+
+    A topical question must not have its evidence displaced by an
+    unrelated reminder; greetings and check-ins are where proactive
+    surfacing belongs.
+    """
+    text = (query or "").strip()
+    if not text:
+        return False
+    if has_due_intent(text) or _GREETING_RE.search(text):
+        return True
+    return len(text) <= 30 and not _INTERROGATIVE_RE.search(text)

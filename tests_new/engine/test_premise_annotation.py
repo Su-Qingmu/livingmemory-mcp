@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import pytest
+
 from livingmemory.engine.premise import (
     annotate_premise,
     extract_values,
     parse_cn_number,
 )
 from livingmemory.ports.types import MemoryHit, MemoryWrite
-
 from tests_new.engine.conftest import make_ctx
 
 

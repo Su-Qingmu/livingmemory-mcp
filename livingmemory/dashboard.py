@@ -1012,7 +1012,7 @@ class DashboardApp:
             body=(
                 "<!DOCTYPE html><html lang='zh-CN'><meta charset='utf-8'>"
                 f"<p>{_esc(message)}</p></html>"
-            ).encode("utf-8"),
+            ).encode(),
         )
 
     @staticmethod

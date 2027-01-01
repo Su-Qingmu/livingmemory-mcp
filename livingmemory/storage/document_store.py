@@ -1784,6 +1784,41 @@ class SQLiteDocumentStore:
         self._ensure_open()
         return await _atom_store.count_atoms(self, space_ids=space_ids, tx=tx)
 
+    async def sweep_atom_decay(
+        self, *, now: float, limit: int = 500
+    ) -> dict[str, int]:
+        """M4 decay sweep over memory_atoms (see atom_store.sweep_decay)."""
+        self._ensure_open()
+        return await _atom_store.sweep_decay(self, now=now, limit=limit)
+
+    async def archive_expired_valid(
+        self, *, now: float, grace_seconds: float = 30 * 86400.0, limit: int = 200
+    ) -> int:
+        """Archive active docs whose validity ended past the grace window.
+
+        Status transition only; the row stays readable via include
+        statuses.  Grace keeps recently-ended facts recallable.
+        """
+        self._ensure_open()
+        cutoff = float(now) - float(grace_seconds)
+        async with self._atomic_write() as conn:
+            rows = await self._fetchall(
+                conn,
+                "SELECT id FROM documents WHERE status = 'active' "
+                "AND valid_to IS NOT NULL AND valid_to < ? "
+                "ORDER BY id ASC LIMIT ?",
+                (cutoff, int(limit)),
+            )
+            ids = [int(row[0]) for row in rows]
+            if ids:
+                placeholders = ",".join("?" for _ in ids)
+                await conn.execute(
+                    f"UPDATE documents SET status = 'archived' "
+                    f"WHERE id IN ({placeholders})",
+                    ids,
+                )
+        return len(ids)
+
     async def upsert_memory_source(
         self,
         memory_id: int,

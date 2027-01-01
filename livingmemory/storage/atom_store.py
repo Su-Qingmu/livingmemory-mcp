@@ -322,3 +322,36 @@ __all__ = [
     "count_by_type",
     "get_stats",
 ]
+
+
+async def sweep_decay(
+    store: Any, *, now: float, limit: int = 500
+) -> dict[str, int]:
+    """M4 decay sweep: expire past-TTL atoms, dormancy for long-idle ones.
+
+    Status transitions only (active -> expired / dormant); rows and FTS
+    entries are kept, matching the upstream lifecycle semantics.  An
+    atom is dormant when it has not been accessed for twice its TTL
+    but has not passed its hard expiry.
+    """
+    async with _write_scope(store, None) as conn:
+        rows = await store._fetchall(
+            conn,
+            "SELECT id, expires_at, last_accessed_at, ttl_days "
+            "FROM memory_atoms WHERE status = 'active' AND ("
+            "(expires_at > 0 AND expires_at <= ?) OR "
+            "last_accessed_at + ttl_days * 172800.0 < ?) "
+            "ORDER BY id ASC LIMIT ?",
+            (float(now), float(now), int(limit)),
+        )
+        expired = [int(r[0]) for r in rows if r[1] and float(r[1]) <= now]
+        dormant = [int(r[0]) for r in rows if int(r[0]) not in set(expired)]
+        for status, ids in (("expired", expired), ("dormant", dormant)):
+            if not ids:
+                continue
+            placeholders = ",".join("?" for _ in ids)
+            await conn.execute(
+                f"UPDATE memory_atoms SET status = ? WHERE id IN ({placeholders})",
+                (status, *ids),
+            )
+    return {"expired": len(expired), "dormant": len(dormant)}

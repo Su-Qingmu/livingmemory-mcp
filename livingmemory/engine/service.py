@@ -34,6 +34,7 @@ from livingmemory.engine.retrieval.graph_vector_retriever import (
 from livingmemory.engine.retrieval.hybrid_retriever import HybridRetriever
 from livingmemory.engine.retrieval.rrf_fusion import RRFFusion
 from livingmemory.engine.retrieval.vector_retriever import VectorRoute
+from livingmemory.engine.lifecycle import LifecycleScheduler
 from livingmemory.engine.search import MemoryRecall, MemorySearch
 from livingmemory.engine.write import MemoryWriter
 from livingmemory.kernel.graph_extractor import GraphExtractor
@@ -122,6 +123,7 @@ class MemoryService:
             graph_retriever=self._graph,
         )
         self._recall = MemoryRecall(self._search, self._store)
+        self._lifecycle = LifecycleScheduler(self._store, self.config)
         self._initialized = False
         self._closed = False
 
@@ -158,6 +160,7 @@ class MemoryService:
             await warmup()
         self._initialized = True
         self._closed = False
+        self._lifecycle.start()
         logger.info("[Service] 记忆引擎已就绪")
 
     async def close(self) -> None:
@@ -166,6 +169,7 @@ class MemoryService:
             return
         self._closed = True
         self._initialized = False
+        await self._lifecycle.stop()
         for index in (self._graph_vector_index, self._vector_index):
             if index is not None:
                 try:
@@ -190,6 +194,14 @@ class MemoryService:
     @property
     def recall(self) -> MemoryRecall:
         return self._recall
+
+    @property
+    def lifecycle(self) -> LifecycleScheduler:
+        return self._lifecycle
+
+    async def run_lifecycle_tick(self, now: float | None = None) -> dict[str, Any]:
+        """Run one decay/backfill tick now (admin + tests)."""
+        return await self._lifecycle.tick(now)
 
     @property
     def vector_index(self):
@@ -228,6 +240,7 @@ class MemoryService:
                 else None
             ),
             "degraded": not vector_enabled,
+            "lifecycle": self._lifecycle.last_report,
             "storage": {
                 "ok": bool(storage.ok),
                 "journal_mode": storage.journal_mode,

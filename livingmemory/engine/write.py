@@ -45,6 +45,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
+from livingmemory.engine.conflict import find_superseded, has_change_marker
 from livingmemory.engine.due import extract_due
 from livingmemory.logging import logger
 from livingmemory.models.memory_atom import AtomType, MemoryAtom
@@ -55,7 +56,13 @@ from livingmemory.ports.errors import (
     InvalidRequestError,
     NotFoundError,
 )
-from livingmemory.ports.types import MemoryDoc, MemoryPatch, MemoryWrite, WriteResult
+from livingmemory.ports.types import (
+    DocumentQuery,
+    MemoryDoc,
+    MemoryPatch,
+    MemoryWrite,
+    WriteResult,
+)
 
 _IDEMPOTENCY_META_KEY = "_idempotency_fingerprint"
 
@@ -405,13 +412,71 @@ class MemoryWriter:
                 result.memory_id, doc.text, enabled=bool(atom.index_vector)
             )
             await self._index_graph_vector(graph_entries, entry_ids)
-            return replace(result, vector_indexed=vector_indexed)
+            superseded = await self._supersede_conflicts(
+                ctx, atom, result.memory_id, space_id
+            )
+            return replace(
+                result,
+                vector_indexed=vector_indexed,
+                superseded_ids=tuple(superseded),
+            )
         # The caller owns the transaction: the vector step is skipped and the
         # caller must re-index afterwards (ports-contract section 5).
         result, _entries, _entry_ids = await self._write_set(
             ctx, atom, doc, tx, prepared, graph, graph_degraded
         )
         return result
+
+    async def _supersede_conflicts(
+        self,
+        ctx: RequestContext,
+        atom: MemoryWrite,
+        new_memory_id: int,
+        space_id: str,
+    ) -> list[int]:
+        """M4: explicit-change writes supersede conflicting older memories.
+
+        Runs after the write commit (own transactions via supersede());
+        failure never rolls back the new memory.  Candidate scan is
+        bounded to the newest ``conflict_scan_limit`` active memories
+        in the space - older conflicts stay for premise annotation.
+        """
+        if self.config.get("conflict_supersession", True) is False:
+            return []
+        if not has_change_marker(atom.text):
+            return []
+        try:
+            limit = int(self.config.get("conflict_scan_limit", 200))
+            candidates = await self.store.list(
+                DocumentQuery(
+                    space_ids=(space_id,), statuses=("active",), limit=limit
+                )
+            )
+            targets = find_superseded(
+                atom.text,
+                dict(atom.metadata or {}),
+                candidates,
+                new_memory_id=new_memory_id,
+                persona_id=atom.persona_id,
+            )
+            done: list[int] = []
+            for old_id, reason in targets:
+                await self.supersede(
+                    ctx, old_id, by_memory_id=new_memory_id, reason=reason
+                )
+                done.append(old_id)
+            if done:
+                doc = await self.store.get(new_memory_id)
+                if doc is not None:
+                    metadata = dict(doc.metadata or {})
+                    metadata["lm_supersedes"] = done
+                    await self.store.update_fields(
+                        new_memory_id, {"metadata": metadata}
+                    )
+            return done
+        except Exception:
+            logger.warning("[Write] 冲突取代失败，已跳过", exc_info=True)
+            return []
 
     def _validate_atoms(self, atom: MemoryWrite) -> None:
         if isinstance(atom.atoms, (str, dict)) or not isinstance(

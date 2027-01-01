@@ -168,7 +168,9 @@ class MemorySearch:
             raise PermissionDeniedError("caller has no readable space")
 
         statuses: tuple[str, ...] = ("active",)
-        if spec.include_superseded:
+        if spec.include_superseded or has_aggregate_intent(spec.query or ""):
+            # Aggregate/history questions ("起过哪几个名字") need the
+            # superseded versions too; ordinary recall stays active-only.
             statuses = ("active", "superseded")
 
         diagnostics: dict[str, Any] = {}

@@ -14,6 +14,7 @@ import html
 from typing import Any
 from urllib.parse import parse_qs
 
+from livingmemory.brand import FAVICON_LINK, logo_img
 from livingmemory.config import (
     FIELDS,
     MODE_LABELS,
@@ -46,8 +47,10 @@ def render_form(
     error: str = "",
 ) -> str:
     fields = [f for f in FIELDS if mode == "geek" or f.simple]
-    parts = [f"<style>{_STYLE}</style>"]
-    parts.append("<h1>LivingMemory 首次设置</h1>" if first else "<h1>设置</h1>")
+    parts = [FAVICON_LINK, f"<style>{_STYLE}</style>"]
+    parts.append(
+        "<h1>" + logo_img() + ("LivingMemory 首次设置" if first else "设置") + "</h1>"
+    )
     if error:
         parts.append(f"<p class='danger'>{_esc(error)}</p>")
     parts.append(

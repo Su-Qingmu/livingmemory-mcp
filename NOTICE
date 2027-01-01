@@ -20,3 +20,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 Source code for network use (AGPL-3.0 section 13):
 https://github.com/Su-Qingmu/livingmemory-mcp
+
+Standalone brand mark: docs/standalone/assets/livingmemory-mcp-logo.svg
+and livingmemory/brand.py are original placeholder artwork drawn for
+this fork (AGPL-3.0). The upstream project's name, logo and cover
+art remain the upstream author's and are not used by the standalone
+UI; they appear only inside the reproduced upstream README section.

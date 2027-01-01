@@ -5,6 +5,10 @@
 
 ## 独立 MCP 记忆服务（standalone/mcp-service）
 
+<p><img src="docs/standalone/assets/livingmemory-mcp-logo.svg" width="72" alt="LivingMemory MCP 自有占位 logo"></p>
+
+> 上图为本修改版自绘的占位 logo（`docs/standalone/assets/`，AGPL-3.0）；独立版 UI（Dashboard/设置页）同样只用此标记。原项目的名称、logo 与封面图归原作者 lxfight 所有，下方上游 README 中的封面图仅作原项目展示、不代表本修改版品牌。
+
 本分支把 LivingMemory 移植为通用 MCP 记忆服务，不依赖 AstrBot。
 
 ### 新手快速开始（简易模式，三步）

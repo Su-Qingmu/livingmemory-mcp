@@ -235,3 +235,27 @@ python scripts/bench_standalone.py --count 100 --recall-count 200 --json
 并发 remember 会抛 `TransactionBoundaryError`，所以脚本默认把写
 串行化（延迟含锁排队），`--raw-writes` 可测原始并发失败率；
 HTTP 层并发写同样会撞这个限制，整合时需要写队列或重试。
+
+## Docker 镜像验证（2027-01-01 追加，P0）
+
+`scripts/verify_standalone_docker.py`：有 docker CLI 的机器上真
+`docker build` 并冒烟运行镜像入口；没有 docker 的机器上做等价验证
+并明确标注「image NOT built」——解析 Dockerfile（COPY 源存在、入口
+模块存在、上游插件树 core/storage/pages/main.py/logo.png 不进镜像），
+按 COPY 清单组装镜像 `/app` 文件集，从组装目录以镜像入口启动：
+admin CLI 建 agent/grant/token → HTTP 传输启动 → 带 token 的
+`GET /health` 返回 ok。等价验证覆盖不了镜像内
+`pip install -r requirements.txt -r requirements-mcp.txt`
+（python:3.12-slim）这一步；该步由 CI Standalone workflow 在
+3.12/3.14 上装同一组 requirements 覆盖。2027-01-01 本机无 docker
+CLI（docker/podman/buildah/nerdctl 均不可用），等价验证通过，
+**镜像未真 build**，待有 docker 的机器跑
+`python scripts/verify_standalone_docker.py --require-docker` 补验。
+
+## 独立版品牌标记（2027-01-01 追加，P0）
+
+独立版使用自绘占位 logo：`docs/standalone/assets/livingmemory-mcp-logo.svg`
+与 `livingmemory/brand.py`（Dashboard/设置页内联同一标记，AGPL-3.0）。
+原项目名称、logo 与封面图归原作者 lxfight 所有，独立版 UI 不使用；
+它们只出现在 README 下方复现的上游 README 段落中并已标注来源。
+上游文件本身（`logo.png`、`docs/public/images/cover-*` 等）未改动。

@@ -56,6 +56,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import parse_qs, urlencode
 
+from livingmemory.brand import FAVICON_LINK, logo_img
 from livingmemory.engine.service import MemoryService
 from livingmemory.ports.context import AgentIdentity, RequestContext, SpaceGrant
 from livingmemory.ports.types import SearchSpec
@@ -373,13 +374,14 @@ class DashboardApp:
             "<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'>"
             "<meta name='viewport' content='width=device-width, initial-scale=1'>"
             "<title>LivingMemory Dashboard（只读）</title>"
-            "<style>body{font-family:system-ui,sans-serif;margin:2rem auto;"
+            + FAVICON_LINK
+            + "<style>body{font-family:system-ui,sans-serif;margin:2rem auto;"
             "max-width:56rem;padding:0 1rem;line-height:1.5}"
             "table{border-collapse:collapse}th,td{border:1px solid #ccc;"
             "padding:.25rem .75rem;text-align:left}"
             ".meta{color:#666;font-size:.85em}li{margin:.5rem 0}"
             "input,select{margin:.25rem}</style></head><body>"
-            "<h1>LivingMemory Dashboard（只读）</h1>"
+            "<h1>" + logo_img() + "LivingMemory Dashboard（只读）</h1>"
             f"<p>namespace=<code>{_esc(namespace)}</code>；本页无写操作。"
             f"源码（AGPL-3.0）：<a href='{_esc(SOURCE_URL)}'>"
             f"{_esc(SOURCE_URL)}</a></p>"
@@ -396,7 +398,7 @@ class DashboardApp:
             + recall_section
             + "<h2>Health</h2>"
             + table(health_rows)
-            + "<h2>统计（全局，stats 接口不按 namespace 过滤）</h2>"
+            + f"<h2>统计（namespace={_esc(namespace)}，按 grant 收口）</h2>"
             + table(stat_rows)
             + f"<h2>记忆列表（namespace={_esc(namespace)}）</h2>"
             + hit_list(memories["items"], show_route=False)

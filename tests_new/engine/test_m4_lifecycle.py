@@ -135,3 +135,21 @@ async def test_due_backfill_for_legacy_memory(service):
     # Second tick: already scanned, nothing to backfill.
     report2 = await service.run_lifecycle_tick()
     assert report2["due_backfilled"] == 0
+
+
+@pytest.mark.asyncio
+async def test_long_narrative_does_not_supersede(service):
+    ctx = make_ctx()
+    old = await service.writer.write(
+        ctx, MemoryWrite(text="换尾插花了八十元", space_id="space-a")
+    )
+    narrative = (
+        "今天聊了好多事。" * 40
+        + "更正一下，换尾插其实花了五十元。"
+        + "后来又聊了别的。" * 20
+    )
+    new = await service.writer.write(
+        ctx, MemoryWrite(text=narrative, space_id="space-a")
+    )
+    assert new.superseded_ids == ()
+    assert (await service.search.get(ctx, old.memory_id)).status == "active"

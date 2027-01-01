@@ -622,7 +622,7 @@ class MemorySearch:
         if not surfaced:
             return hits
         surfaced.sort(key=lambda item: (item[0], item[1], item[2].memory_id))
-        surfaced = surfaced[:2]
+        surfaced = surfaced[: 2 if intent else 1]
         diagnostics["due_surfaced"] = len(surfaced)
         by_id = {hit.memory_id: hit for hit in hits}
         front: list[MemoryHit] = []

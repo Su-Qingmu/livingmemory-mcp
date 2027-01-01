@@ -27,11 +27,13 @@ from livingmemory.engine.premise import extract_values
 
 MAX_SUPERSEDE_PER_WRITE = 3
 
+# Strong markers only: weak ones (换了/现在是/搬到) fire constantly in
+# narrative text and mass-supersede unrelated memories.
 _CHANGE_RE = re.compile(
-    r"改成|换成|改名|更正|纠正|不再|取消了|搬到|换了|现在是|已经换|"
-    r"更新一下|作废|changed to|renamed|no longer|moved to|correction",
+    r"改成|换成|改名|更正|纠正|作废|不再是|changed to|renamed|correction",
     re.IGNORECASE,
 )
+MAX_NEW_TEXT_CHARS = 400
 _RENAME_RE = re.compile(r"(?:改成|换成|改名(?:叫|为)?|现在叫)\s*([^\s，。！？]{1,12})")
 _QUOTED_RE = re.compile(r"[《「『\"“]([^《》「」『』\"”]{2,20})[》」』\"”]")
 _LATIN_RE = re.compile(r"[A-Za-z][A-Za-z0-9_-]{2,}")
@@ -82,6 +84,10 @@ def find_superseded(
     """Return [(old_memory_id, reason)] the new memory supersedes."""
     if not has_change_marker(new_text):
         return []
+    if len(new_text or "") > MAX_NEW_TEXT_CHARS:
+        # Long narrative turns mention changes in passing; only short,
+        # focused memories (extracted facts) may supersede others.
+        return []
     new_entities = _entities(new_text, new_metadata)
     rename = _RENAME_RE.search(new_text)
     negation = bool(_NEGATION_RE.search(new_text))
@@ -98,7 +104,10 @@ def find_superseded(
         ):
             continue
         shared = new_entities & _entities(doc.text, doc.metadata)
-        if not shared:
+        strong_shared = {
+            e for e in shared if len(e) >= 4 or not e.isascii() and len(e) >= 3
+        }
+        if len(shared) < 3 and not strong_shared:
             continue
         reason = None
         if _value_conflict(new_text, doc.text):

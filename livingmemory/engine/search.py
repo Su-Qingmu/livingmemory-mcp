@@ -473,9 +473,7 @@ class MemorySearch:
         # Hydrate space/time for second-hop hits like the main routes.
         doc_map = {
             doc.memory_id: doc
-            for doc in await self.store.get_many(
-                [hit.memory_id for hit in second]
-            )
+            for doc in await self.store.get_many([hit.memory_id for hit in second])
             if doc.memory_id is not None
         }
         second = [
@@ -602,8 +600,7 @@ class MemorySearch:
                     try:
                         delta = abs(
                             (
-                                date.fromisoformat(str(entry["due_date"]))
-                                - today_utc
+                                date.fromisoformat(str(entry["due_date"])) - today_utc
                             ).days
                         )
                     except (ValueError, KeyError):

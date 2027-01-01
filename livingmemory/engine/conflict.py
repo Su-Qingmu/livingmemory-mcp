@@ -50,9 +50,7 @@ def _entities(text: str, metadata: dict[str, Any] | None) -> set[str]:
     for key in ("topics", "key_facts"):
         values = meta.get(key)
         if isinstance(values, list):
-            entities.update(
-                v for v in values if isinstance(v, str) and len(v) >= 2
-            )
+            entities.update(v for v in values if isinstance(v, str) and len(v) >= 2)
     entities.update(m.strip() for m in _QUOTED_RE.findall(text or ""))
     entities.update(_LATIN_RE.findall(text or ""))
     for run in _CJK_RUN_RE.findall(text or ""):

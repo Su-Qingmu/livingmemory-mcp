@@ -88,9 +88,7 @@ class LifecycleScheduler:
             metadata["lm_due_scanned"] = True
             if entries and not isinstance(metadata.get("lm_due"), list):
                 metadata["lm_due"] = entries
-            await self.store.update_fields(
-                int(doc.memory_id), {"metadata": metadata}
-            )
+            await self.store.update_fields(int(doc.memory_id), {"metadata": metadata})
             done += 1
         return done
 

@@ -33,8 +33,23 @@ _EVIDENCE_CUE_RE = re.compile(
     re.IGNORECASE,
 )
 _STOP_BIGRAMS = {
-    "什么", "怎么", "为什么", "是不是", "有没有", "可以", "这个", "那个",
-    "一下", "时候", "现在", "今天", "昨天", "明天", "我们", "你们", "他们",
+    "什么",
+    "怎么",
+    "为什么",
+    "是不是",
+    "有没有",
+    "可以",
+    "这个",
+    "那个",
+    "一下",
+    "时候",
+    "现在",
+    "今天",
+    "昨天",
+    "明天",
+    "我们",
+    "你们",
+    "他们",
 }
 
 
@@ -117,6 +132,7 @@ def compress_text(
         if index != 0 and normalized in seen:
             continue
         keep[index] = sentence
+
     # Char budget: drop lowest-scored non-anchor sentences until it fits.
     def _total() -> int:
         return sum(len(s) for s in keep.values())

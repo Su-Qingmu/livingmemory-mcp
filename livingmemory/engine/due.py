@@ -51,20 +51,54 @@ _ISO_TS_RE = re.compile(
 _SENTENCE_RE = re.compile(r"[^。！？!?\n;；]+[。！？!?;；]?")
 
 _CN_DIGITS = {
-    "零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
-    "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
+    "零": 0,
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+    "十": 10,
 }
 _WEEKDAY = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6}
 _EN_WEEKDAY = {
-    "monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3,
-    "friday": 4, "saturday": 5, "sunday": 6,
+    "monday": 0,
+    "tuesday": 1,
+    "wednesday": 2,
+    "thursday": 3,
+    "friday": 4,
+    "saturday": 5,
+    "sunday": 6,
 }
 _EN_MONTH = {
-    "january": 1, "february": 2, "march": 3, "april": 4, "may": 5,
-    "june": 6, "july": 7, "august": 8, "september": 9, "october": 10,
-    "november": 11, "december": 12, "jan": 1, "feb": 2, "mar": 3,
-    "apr": 4, "jun": 6, "jul": 7, "aug": 8, "sep": 9, "sept": 9,
-    "oct": 10, "nov": 11, "dec": 12,
+    "january": 1,
+    "february": 2,
+    "march": 3,
+    "april": 4,
+    "may": 5,
+    "june": 6,
+    "july": 7,
+    "august": 8,
+    "september": 9,
+    "october": 10,
+    "november": 11,
+    "december": 12,
+    "jan": 1,
+    "feb": 2,
+    "mar": 3,
+    "apr": 4,
+    "jun": 6,
+    "jul": 7,
+    "aug": 8,
+    "sep": 9,
+    "sept": 9,
+    "oct": 10,
+    "nov": 11,
+    "dec": 12,
 }
 
 
@@ -211,9 +245,17 @@ def _dates_in_sentence(sentence: str, anchor: datetime) -> list[date]:
 
     # Relative day words.
     for word, delta in (
-        ("大后天", 3), ("后天", 2), ("明天", 1), ("明早", 1), ("明晚", 1),
-        ("今天", 0), ("今晚", 0), ("今早", 0),
-        ("tomorrow", 1), ("today", 0), ("tonight", 0),
+        ("大后天", 3),
+        ("后天", 2),
+        ("明天", 1),
+        ("明早", 1),
+        ("明晚", 1),
+        ("今天", 0),
+        ("今晚", 0),
+        ("今早", 0),
+        ("tomorrow", 1),
+        ("today", 0),
+        ("tonight", 0),
     ):
         if word in sentence.lower():
             add(today + timedelta(days=delta))
@@ -231,7 +273,9 @@ def _dates_in_sentence(sentence: str, anchor: datetime) -> list[date]:
             add(today + timedelta(days=7 * n))
 
     # Weekdays.
-    for m in re.finditer(r"(下下周|下周|下星期|这周|本周|周|星期)([一二三四五六日天])", sentence):
+    for m in re.finditer(
+        r"(下下周|下周|下星期|这周|本周|周|星期)([一二三四五六日天])", sentence
+    ):
         prefix, weekday = m.group(1), _WEEKDAY[m.group(2)]
         if prefix == "下下周":
             add(_next_weekday(today, weekday, next_week=True) + timedelta(days=7))
@@ -303,7 +347,10 @@ def extract_due(
                 continue
             if _SKIP_RE.search(sentence):
                 continue
-            if sentence.rstrip("。！？!?").endswith(("吗", "么")) and "提醒" not in sentence:
+            if (
+                sentence.rstrip("。！？!?").endswith(("吗", "么"))
+                and "提醒" not in sentence
+            ):
                 continue  # a question about a plan is not a commitment
             for due in _dates_in_sentence(sentence, anchor):
                 if due < anchor.date():

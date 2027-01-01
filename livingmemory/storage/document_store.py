@@ -1784,9 +1784,7 @@ class SQLiteDocumentStore:
         self._ensure_open()
         return await _atom_store.count_atoms(self, space_ids=space_ids, tx=tx)
 
-    async def sweep_atom_decay(
-        self, *, now: float, limit: int = 500
-    ) -> dict[str, int]:
+    async def sweep_atom_decay(self, *, now: float, limit: int = 500) -> dict[str, int]:
         """M4 decay sweep over memory_atoms (see atom_store.sweep_decay)."""
         self._ensure_open()
         return await _atom_store.sweep_decay(self, now=now, limit=limit)

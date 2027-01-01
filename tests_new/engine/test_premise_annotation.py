@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import pytest
-from livingmemory.engine.premise import annotate_premise, extract_values, parse_cn_number
+from livingmemory.engine.premise import (
+    annotate_premise,
+    extract_values,
+    parse_cn_number,
+)
 from livingmemory.ports.types import MemoryHit, MemoryWrite
 
 from tests_new.engine.conftest import make_ctx
@@ -18,7 +22,9 @@ def test_cn_number_parsing():
 
 
 def test_extract_values_excludes_dates_and_turns():
-    values = extract_values("[turn 42] 2026-09-03 拼车去汉中站来回四十六元，一人二十三元")
+    values = extract_values(
+        "[turn 42] 2026-09-03 拼车去汉中站来回四十六元，一人二十三元"
+    )
     assert [(v["value"], v["unit"]) for v in values] == [(46, "元"), (23, "元")]
 
 
@@ -60,11 +66,7 @@ def test_cross_memory_conflict_flagged():
     ]
     out, count = annotate_premise("我换尾插花了多少钱", hits)
     assert count >= 1
-    kinds = {
-        flag["kind"]
-        for hit in out
-        for flag in hit.metadata.get("lm_premise", [])
-    }
+    kinds = {flag["kind"] for hit in out for flag in hit.metadata.get("lm_premise", [])}
     assert "material_conflict" in kinds
 
 
@@ -73,7 +75,9 @@ async def test_search_annotates_and_diagnostics(service):
     ctx = make_ctx()
     await service.writer.write(
         ctx,
-        MemoryWrite(text="上次拼车去汉中站来回四十六元，一人二十三元", space_id="space-a"),
+        MemoryWrite(
+            text="上次拼车去汉中站来回四十六元，一人二十三元", space_id="space-a"
+        ),
     )
     result = await service.recall.recall(
         ctx,

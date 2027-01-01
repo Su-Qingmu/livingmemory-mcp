@@ -324,9 +324,7 @@ __all__ = [
 ]
 
 
-async def sweep_decay(
-    store: Any, *, now: float, limit: int = 500
-) -> dict[str, int]:
+async def sweep_decay(store: Any, *, now: float, limit: int = 500) -> dict[str, int]:
     """M4 decay sweep: expire past-TTL atoms, dormancy for long-idle ones.
 
     Status transitions only (active -> expired / dormant); rows and FTS

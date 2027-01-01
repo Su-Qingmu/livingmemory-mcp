@@ -364,8 +364,9 @@ class MemoryWriter:
             doc_id = uuid.uuid4().hex
 
         metadata = self._metadata(atom, now=now)
-        self._annotate_due(metadata, atom.text, atom.observed_at, now=now,
-                           extra=atom.key_facts)
+        self._annotate_due(
+            metadata, atom.text, atom.observed_at, now=now, extra=atom.key_facts
+        )
         if key:
             metadata[_IDEMPOTENCY_META_KEY] = fingerprint
             metadata["_idempotency_key"] = str(key)
@@ -448,9 +449,7 @@ class MemoryWriter:
         try:
             limit = int(self.config.get("conflict_scan_limit", 200))
             candidates = await self.store.list(
-                DocumentQuery(
-                    space_ids=(space_id,), statuses=("active",), limit=limit
-                )
+                DocumentQuery(space_ids=(space_id,), statuses=("active",), limit=limit)
             )
             targets = find_superseded(
                 atom.text,
@@ -781,9 +780,7 @@ class MemoryWriter:
         if patch.text is not None:
             metadata.pop("lm_due", None)
             metadata.pop("lm_due_scanned", None)
-            self._annotate_due(
-                metadata, patch.text, doc.observed_at, now=time.time()
-            )
+            self._annotate_due(metadata, patch.text, doc.observed_at, now=time.time())
             metadata_changed = True
         if metadata_changed:
             metadata["importance"] = fields.get(

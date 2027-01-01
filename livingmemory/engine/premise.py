@@ -23,11 +23,40 @@ from typing import Any
 
 MAX_FLAGS = 3
 _UNITS = (
-    "元", "块钱", "块", "公里", "千米", "米", "天", "次", "岁", "斤", "公斤",
-    "小时", "分钟", "秒", "个", "层", "楼", "%", "折", "倍",
+    "元",
+    "块钱",
+    "块",
+    "公里",
+    "千米",
+    "米",
+    "天",
+    "次",
+    "岁",
+    "斤",
+    "公斤",
+    "小时",
+    "分钟",
+    "秒",
+    "个",
+    "层",
+    "楼",
+    "%",
+    "折",
+    "倍",
 )
-_CN = {"零": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
-       "六": 6, "七": 7, "八": 8, "九": 9}
+_CN = {
+    "零": 0,
+    "一": 1,
+    "二": 2,
+    "两": 2,
+    "三": 3,
+    "四": 4,
+    "五": 5,
+    "六": 6,
+    "七": 7,
+    "八": 8,
+    "九": 9,
+}
 _VALUE_RE = re.compile(
     r"(\d+(?:\.\d+)?|[零一二两三四五六七八九十百]{1,6})\s*("
     + "|".join(re.escape(u) for u in _UNITS)
@@ -67,9 +96,7 @@ def extract_values(text: str) -> list[dict[str, Any]]:
         if number is None:
             continue
         unit = "元" if match.group(2) in ("块", "块钱") else match.group(2)
-        values.append(
-            {"value": number, "unit": unit, "raw": match.group(0).strip()}
-        )
+        values.append({"value": number, "unit": unit, "raw": match.group(0).strip()})
     return values
 
 

@@ -16,7 +16,12 @@ ANCHOR = datetime(2026, 9, 1, 22, 41, tzinfo=TZ8)
 
 
 def _extract(text: str):
-    return extract_due(text, observed_at=ANCHOR.timestamp(), now=ANCHOR.timestamp(), tz_offset_minutes=480)
+    return extract_due(
+        text,
+        observed_at=ANCHOR.timestamp(),
+        now=ANCHOR.timestamp(),
+        tz_offset_minutes=480,
+    )
 
 
 def test_relative_tomorrow_with_cue():

@@ -65,6 +65,4 @@ async def test_non_aggregate_query_not_expanded(service):
         ctx, "汤团的项圈叫什么", k=5, space_ids=("space-a",)
     )
     assert "aggregate_expansion" not in result.diagnostics
-    assert all(
-        "lm_aggregate" not in hit.metadata for hit in result.hits
-    )
+    assert all("lm_aggregate" not in hit.metadata for hit in result.hits)

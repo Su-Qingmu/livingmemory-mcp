@@ -30,6 +30,7 @@ from dataclasses import replace
 from typing import Any
 
 from livingmemory.engine.due import due_relation, has_due_intent
+from livingmemory.engine.evidence import compress_text, estimate_tokens
 from livingmemory.engine.retrieval.rrf_fusion import RRFFusion
 from livingmemory.logging import logger
 from livingmemory.ports.context import RequestContext
@@ -352,6 +353,7 @@ class MemorySearch:
         hits = await self._surface_due(
             spec, spaces, hits, now=now, diagnostics=diagnostics
         )
+        hits = self._compress_evidence(spec, hits, diagnostics=diagnostics)
         if spec.budget_tokens is not None:
             budget = int(spec.budget_tokens)
             kept: list[MemoryHit] = []
@@ -383,6 +385,45 @@ class MemorySearch:
             vector_status="enabled" if self.vector_enabled else "disabled",
             diagnostics=diagnostics,
         )
+
+    def _compress_evidence(
+        self,
+        spec: SearchSpec,
+        hits: list[MemoryHit],
+        *,
+        diagnostics: dict[str, Any],
+    ) -> list[MemoryHit]:
+        """P1 sentence-level evidence compression of presented material.
+
+        Presentation only: stored text, ranking and k are unchanged.
+        Diagnostics carry the aggregate material-token impact.
+        """
+        if self.config.get("evidence_compression", True) is False:
+            return hits
+        seen: set[str] = set()
+        out: list[MemoryHit] = []
+        before = after = 0
+        changed = 0
+        for hit in hits:
+            presented, annotation = compress_text(
+                hit.text, spec.query or "", seen_sentences=seen
+            )
+            before += estimate_tokens(hit.text)
+            after += estimate_tokens(presented)
+            if annotation is None:
+                out.append(hit)
+                continue
+            changed += 1
+            metadata = dict(hit.metadata or {})
+            metadata["lm_evidence"] = annotation
+            out.append(replace(hit, text=presented, metadata=metadata))
+        if changed:
+            diagnostics["evidence_compression"] = {
+                "hits_compressed": changed,
+                "est_tokens_before": before,
+                "est_tokens_after": after,
+            }
+        return out
 
     async def _surface_due(
         self,

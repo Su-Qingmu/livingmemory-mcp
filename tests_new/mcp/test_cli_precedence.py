@@ -74,8 +74,12 @@ def test_parser_does_not_bake_env_into_db_default(
     # 未给 --db 时保持 None，来源在解析阶段判定，环境不冒充显式参数
     assert _build_parser().parse_args([]).db is None
     assert _build_parser().parse_args(["--db", "cli.db"]).db == "cli.db"
-    assert _build_parser().parse_args(["admin", "list", "--db", "sub.db"]).db == "sub.db"
-    assert _build_parser().parse_args(["--db", "top.db", "admin", "list"]).db == "top.db"
+    assert (
+        _build_parser().parse_args(["admin", "list", "--db", "sub.db"]).db == "sub.db"
+    )
+    assert (
+        _build_parser().parse_args(["--db", "top.db", "admin", "list"]).db == "top.db"
+    )
 
 
 def test_top_level_mode_not_overwritten_by_setup_default() -> None:

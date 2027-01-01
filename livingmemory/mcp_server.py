@@ -776,9 +776,7 @@ def _build_parser() -> argparse.ArgumentParser:
     setup = sub.add_parser("setup", help="首次安装向导（简易/极客）")
     # SUPPRESS default: 不覆盖顶层 --mode（同 --db 的处理），
     # 否则 `--mode geek setup` 会被子命令默认值抹掉、环境变量反超。
-    setup.add_argument(
-        "--mode", choices=("simple", "geek"), default=argparse.SUPPRESS
-    )
+    setup.add_argument("--mode", choices=("simple", "geek"), default=argparse.SUPPRESS)
     setup.add_argument(
         "--non-interactive",
         action="store_true",

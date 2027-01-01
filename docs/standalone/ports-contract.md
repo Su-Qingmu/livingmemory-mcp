@@ -284,3 +284,29 @@ DocumentStore.initialize() → DocumentStore.migrate() → VectorIndex.initializ
    向量实现不回退全局计数，scoped 时报 0。
 3. **所有权**：SQL 仍只在 `livingmemory/storage/**`；签名快照与 fake 已同步
    （`tests_new/contract/`），隔离测试在 `tests_new/engine/test_stats_scoping.py`。
+## 17. 冻结修订 A10：FAISS WAL 日志 + 节流 checkpoint（2027-01-01，P0 产品化）
+
+与 §10–§16 并行生效，**不覆盖**上文。§5 中 `VectorIndex.add/remove` 的
+「临时文件 + os.replace 原子落盘」口径由本节修订为 WAL 口径：旧实现每次
+写都全量重写索引文件，n 次写总成本 O(n²)。
+
+1. **确认写入语义（不弱化）**：`add/remove/reconcile` 在返回成功前，先把
+   本次变更追加到 `faiss/faiss-journal.bin` 并 `fsync`（新建文件时另
+   fsync 目录）。崩溃（kill -9 / 断电）后 `initialize()` 把 journal 记录
+   重放到 checkpoint 索引之上；已确认写入不丢。记录按 memory id 幂等
+   （add 替换、remove 不存在 id 为空操作），重复重放无害。
+2. **节流 checkpoint**：全量索引文件只在以下任一条件触发时重写——
+   journaled 操作数 ≥ 64、journal 字节 ≥ 8 MiB、最老待 checkpoint 记录
+   年龄 ≥ 5 秒（后台定时），以及 `close()` 关闭 flush / 显式 `flush()`。
+   重写走临时文件 + fsync + `os.replace` + 目录 fsync，成功后截断
+   journal。checkpoint 与变更共用同一把锁，不存在快照与截断之间漏写。
+3. **崩溃恢复细节**：journal 记录带长度前缀 + CRC32；重放停在首个不完整/
+   CRC 不符记录（只能是未返回成功的尾部写，丢弃正确）并截断坏尾。
+   代际不匹配或维度不匹配的记录不重放；rebuild / activate_generation
+   切换代际时清空 journal，旧代际记录永不重放进新索引。
+4. **延迟上限说明**：耐久性不依赖节流参数（每写 fsync journal）；
+   节流参数只 bound journal 大小与重启重放量（默认 ≤64 条 / 8 MiB /
+   5 秒窗口）。`stats().persisted` 在索引文件存在或 journal 非空时为真。
+5. **所有权**：journal 实现在 `livingmemory/vector/journal.py`（faiss 仍
+   只出现在 `livingmemory/vector/**`）；崩溃恢复与节流测试在
+   `tests_new/vector/test_journal_checkpoint.py`。

@@ -13,9 +13,14 @@ Dimension-mismatch policy (documented choice, ports-contract S2/S4):
 * persisted index file / generation metadata fingerprint or dimension
   mismatch at load -> DataIntegrityError.
 
-Transaction boundary (ports-contract S5): FAISS sits outside SQLite; every
-mutation is persisted with a same-directory temp file + os.replace right
-after the in-memory change.  Generation metadata is written through the
+Transaction boundary (ports-contract S5 + A10): FAISS sits outside SQLite.
+Every confirmed mutation is first appended to a write-ahead journal
+(``journal.py``) and fsync-ed, so a crash never loses a write that
+returned success; the full index file is rewritten only at throttled
+checkpoints (op count / journal bytes / age, and on close) via
+same-directory temp file + fsync + os.replace + directory fsync, after
+which the journal is truncated.  On startup the journal is replayed over
+the checkpointed index.  Generation metadata is written through the
 DocumentStore port and the caller's tx handle is forwarded.  A failed vector
 update never rolls back a committed document - reconcile repairs afterwards.
 """
@@ -47,6 +52,7 @@ from livingmemory.ports.types import (
 )
 
 from .checkpoint import RebuildCheckpointFile, RebuildCursor, cursor_to_dto
+from .journal import OP_ADD, OP_REMOVE, VectorJournal, _fsync_dir
 from .generations import GenerationManager, compute_fingerprint, sanitize_error
 
 try:
@@ -65,6 +71,13 @@ K_MAX = 100
 #: falls back to widened re-search above that.
 SELECTOR_BATCH_LIMIT = 8192
 DEFAULT_BATCH_SIZE = 64
+#: Checkpoint throttling (A10): rewrite the full index file at most once
+#: per this many journaled mutations / journal bytes / seconds of pending
+#: journal age.  Durability does not depend on these: every mutation is
+#: journal-fsync-ed before it returns.
+DEFAULT_JOURNAL_MAX_OPS = 64
+DEFAULT_JOURNAL_MAX_BYTES = 8 * 1024 * 1024
+DEFAULT_JOURNAL_MAX_AGE_SECONDS = 5.0
 _INDEX_TYPE = "IndexIDMap2(IndexFlatL2)"
 
 
@@ -78,7 +91,8 @@ def _chunks(items: list, size: int):
 
 
 def _write_index_atomic(index: Any, path: str) -> None:
-    """Write the index to a same-directory temp file, then os.replace."""
+    """Write the index to a same-directory temp file, fsync, os.replace,
+    then fsync the directory so the rename itself is durable (A10)."""
     dirname = os.path.dirname(path) or "."
     os.makedirs(dirname, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(
@@ -87,7 +101,10 @@ def _write_index_atomic(index: Any, path: str) -> None:
     os.close(fd)
     try:
         _faiss.write_index(index, tmp_path)
+        with open(tmp_path, "rb") as fh:
+            os.fsync(fh.fileno())
         os.replace(tmp_path, path)
+        _fsync_dir(dirname)
     finally:
         if os.path.exists(tmp_path):
             try:
@@ -123,6 +140,9 @@ class FaissVectorIndex:
         *,
         provider: Any = None,
         index_version: str = "flat-idmap-v1",
+        journal_max_ops: int = DEFAULT_JOURNAL_MAX_OPS,
+        journal_max_bytes: int = DEFAULT_JOURNAL_MAX_BYTES,
+        journal_max_age_seconds: float = DEFAULT_JOURNAL_MAX_AGE_SECONDS,
     ) -> None:
         self._data_dir = str(data_dir)
         self._store = store
@@ -131,6 +151,16 @@ class FaissVectorIndex:
         self._index_dir = os.path.join(self._data_dir, "faiss")
         self._generations = GenerationManager(store, self._index_dir)
         self._checkpoints = RebuildCheckpointFile(self._index_dir)
+        self._journal = VectorJournal(
+            os.path.join(self._index_dir, "faiss-journal.bin")
+        )
+        self._journal_max_ops = max(1, int(journal_max_ops))
+        self._journal_max_bytes = max(1, int(journal_max_bytes))
+        self._journal_max_age = max(0.0, float(journal_max_age_seconds))
+        self._pending_ops = 0
+        self._pending_since: float | None = None
+        self._checkpoint_handle: Any = None
+        self._checkpoint_task: Any = None
         self._lock = asyncio.Lock()
         self._enabled = False
         self._dimension = 0
@@ -191,28 +221,134 @@ class FaissVectorIndex:
                 self._index = index
                 self._active_generation = int(active.generation)
         self._enabled = True
+        await self._replay_journal()
 
     async def close(self) -> None:
-        """Flush the index and release resources.  Idempotent."""
+        """Checkpoint (shutdown flush) and release resources.  Idempotent.
+
+        Even if the checkpoint fails, confirmed writes survive in the
+        journal and are replayed on the next initialize().
+        """
         if self._closed:
             return
         self._closed = True
+        self._cancel_checkpoint_timer()
         try:
-            await self._flush()
-        except Exception:  # noqa: BLE001 - close is best-effort; reconcile repairs
+            async with self._lock:
+                await self._checkpoint_locked()
+        except Exception:  # noqa: BLE001 - journal still holds the writes
             pass
         self._index = None
         self._enabled = False
 
-    async def _flush(self) -> None:
-        if self._index is not None and self._active_generation is not None:
-            path = self._generations.final_path(self._active_generation)
-            await asyncio.to_thread(_write_index_atomic, self._index, path)
+    async def flush(self) -> None:
+        """Force a checkpoint now: full index file + journal truncation."""
+        self._ensure_open()
+        async with self._lock:
+            await self._checkpoint_locked()
 
-    async def _persist_active(self) -> None:
+    async def _checkpoint_locked(self) -> None:
+        """Rewrite the full index file and truncate the journal.
+
+        Caller must hold ``self._lock`` (mutations are journaled under the
+        same lock, so no confirmed write can slip between the index
+        snapshot and the journal truncation).
+        """
+        self._cancel_checkpoint_timer()
         if self._index is not None and self._active_generation is not None:
             path = self._generations.final_path(self._active_generation)
             await asyncio.to_thread(_write_index_atomic, self._index, path)
+            await asyncio.to_thread(self._journal.clear)
+        self._pending_ops = 0
+        self._pending_since = None
+
+    def _cancel_checkpoint_timer(self) -> None:
+        if self._checkpoint_handle is not None:
+            self._checkpoint_handle.cancel()
+            self._checkpoint_handle = None
+
+    def _note_journaled(self, journal_size: int) -> bool:
+        """Account one journaled mutation; True = checkpoint due now."""
+        self._pending_ops += 1
+        if self._pending_since is None:
+            self._pending_since = time.monotonic()
+        if (
+            self._pending_ops >= self._journal_max_ops
+            or journal_size >= self._journal_max_bytes
+        ):
+            return True
+        self._schedule_checkpoint()
+        return False
+
+    def _schedule_checkpoint(self) -> None:
+        """Checkpoint once the oldest pending record reaches max age."""
+        if self._closed or self._checkpoint_handle is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        delay = self._journal_max_age
+        if self._pending_since is not None:
+            delay = max(0.0, self._pending_since + delay - time.monotonic())
+        self._checkpoint_handle = loop.call_later(delay, self._checkpoint_due)
+
+    def _checkpoint_due(self) -> None:
+        self._checkpoint_handle = None
+        if self._closed:
+            return
+        self._checkpoint_task = asyncio.ensure_future(self._checkpoint_bg())
+
+    async def _checkpoint_bg(self) -> None:
+        try:
+            async with self._lock:
+                if self._pending_ops:
+                    await self._checkpoint_locked()
+        except Exception:  # noqa: BLE001 - journal retains the writes
+            pass
+
+    async def _replay_journal(self) -> None:
+        """Replay confirmed-but-not-checkpointed mutations (A10)."""
+        records, good_bytes, total_bytes = await asyncio.to_thread(
+            self._journal.replay
+        )
+        if total_bytes > good_bytes:
+            # Torn tail from a crash mid-append: that write never
+            # returned success, so dropping it is correct.
+            await asyncio.to_thread(self._journal.truncate_to, good_bytes)
+        applicable = [
+            r
+            for r in records
+            if self._active_generation is not None
+            and r.generation == self._active_generation
+            and (r.op == OP_REMOVE or r.dim == self._dimension)
+        ]
+        if not applicable:
+            if records:
+                # Records for a retired generation / other dimension can
+                # never apply to the active index.
+                await asyncio.to_thread(self._journal.clear)
+            return
+        if self._index is None:
+            self._index = self._new_index()
+        for record in applicable:
+            ids = list(record.ids)
+            if not ids:
+                continue
+            present = [i for i in ids if i in self._index_ids()]
+            if present:
+                self._index.remove_ids(_np.asarray(present, dtype=_np.int64))
+            if record.op == OP_ADD:
+                arr = _np.frombuffer(record.vectors, dtype="<f4").reshape(
+                    len(ids), record.dim
+                )
+                self._index.add_with_ids(
+                    _np.ascontiguousarray(arr, dtype=_np.float32),
+                    _np.asarray(ids, dtype=_np.int64),
+                )
+        self._pending_ops = len(applicable)
+        self._pending_since = time.monotonic()
+        self._schedule_checkpoint()
 
     # -- guards ---------------------------------------------------------------
     def _ensure_open(self) -> None:
@@ -375,7 +511,13 @@ class FaissVectorIndex:
         arr = self._as_vector_matrix(vectors, expected_rows=len(ids))
         async with self._lock:
             self._ensure_open()
-            await self._ensure_active_generation()
+            generation = await self._ensure_active_generation()
+            # WAL first (A10): fsync the journal before mutating, so a
+            # crash after this point replays the write even though the
+            # caller may not have seen success yet (idempotent by id).
+            journal_size = await asyncio.to_thread(
+                self._journal.append_add, generation, ids, arr
+            )
             ids_array = _np.asarray(ids, dtype=_np.int64)
             current = self._index_ids()
             stale = sorted(set(ids) & current)
@@ -383,7 +525,8 @@ class FaissVectorIndex:
                 self._index.remove_ids(_np.asarray(stale, dtype=_np.int64))
             self._index.add_with_ids(arr, ids_array)
             await self._touch_generation(tx=tx)
-            await self._persist_active()
+            if self._note_journaled(journal_size):
+                await self._checkpoint_locked()
 
     async def remove(
         self, memory_ids: Sequence[int], *, tx: TxHandle | None = None
@@ -401,9 +544,13 @@ class FaissVectorIndex:
             present = [mid for mid in ids if mid in current]
             if not present:
                 return
+            journal_size = await asyncio.to_thread(
+                self._journal.append_remove, self._active_generation, present
+            )
             self._index.remove_ids(_np.asarray(present, dtype=_np.int64))
             await self._touch_generation(tx=tx)
-            await self._persist_active()
+            if self._note_journaled(journal_size):
+                await self._checkpoint_locked()
 
     async def add_texts(
         self,
@@ -708,6 +855,12 @@ class FaissVectorIndex:
         await self._generations.activate(generation)
         self._index = shadow
         self._active_generation = generation
+        # The rebuilt index supersedes every journaled mutation of the
+        # previous generation; drop the journal so it cannot replay.
+        self._cancel_checkpoint_timer()
+        await asyncio.to_thread(self._journal.clear)
+        self._pending_ops = 0
+        self._pending_since = None
         await self._generations.touch(
             generation, built_count=int(shadow.ntotal), vector_updated_at=time.time()
         )
@@ -811,6 +964,10 @@ class FaissVectorIndex:
             await self._generations.activate(generation)
             self._index = shadow
             self._active_generation = generation
+            self._cancel_checkpoint_timer()
+            await asyncio.to_thread(self._journal.clear)
+            self._pending_ops = 0
+            self._pending_since = None
             await self._generations.touch(
                 generation,
                 built_count=int(shadow.ntotal),
@@ -851,10 +1008,9 @@ class FaissVectorIndex:
             return VectorIndexStats(enabled=False, dimension=self._dimension, count=0)
         allowed = self._check_allowed(allowed_ids)
         meta = await self._generations.get(None)
-        persisted = (
-            meta is not None
-            and self._active_generation is not None
-            and os.path.exists(self._generations.final_path(self._active_generation))
+        persisted = meta is not None and self._active_generation is not None and (
+            os.path.exists(self._generations.final_path(self._active_generation))
+            or self._journal.size() > 0
         )
         count = (
             self._current_count()
@@ -903,8 +1059,12 @@ class FaissVectorIndex:
             async with self._lock:
                 self._ensure_open()
                 order = sorted(orphans)
+                journal_size = await asyncio.to_thread(
+                    self._journal.append_remove, self._active_generation, order
+                )
                 self._index.remove_ids(_np.asarray(order, dtype=_np.int64))
                 await self._touch_generation()
-                await self._persist_active()
+                if self._note_journaled(journal_size):
+                    await self._checkpoint_locked()
             repaired = len(orphans)
         return {"missing": len(missing), "orphan": len(orphans), "repaired": repaired}

@@ -79,6 +79,46 @@ from livingmemory.ports.types import MemoryWrite, SearchSpec
 
 SOURCE_URL = "https://github.com/Su-Qingmu/livingmemory-mcp"
 DEFAULT_NAMESPACE = "default"
+DEFAULT_DB_PATH = "livingmemory.db"
+
+
+def _resolve_db_path(
+    cli_db: str | None = None,
+    *,
+    env: dict[str, str] | None = None,
+    use_config: bool = True,
+) -> str:
+    """数据库路径优先级：显式 ``--db`` > ``LM_DB_PATH`` > 配置文件 > 默认。
+
+    ``cli_db=None`` 表示命令行未给 ``--db``（parser 不再把环境变量烘进
+    默认值，否则显式参数与环境来源无法区分，环境变量会反过来覆盖
+    显式参数）。服务端与 admin 共用本函数，保证同一来源解析出同一库。
+    配置文件仅在 CLI 与环境都未指定时参与（``LM_CONFIG`` 指定，或
+    默认库同目录的 ``lm-config.json``）。
+    """
+    environ = os.environ if env is None else env
+    if cli_db:
+        return cli_db
+    if environ.get("LM_DB_PATH"):
+        return environ["LM_DB_PATH"]
+    if use_config:
+        from livingmemory.config import config_path, load_config
+
+        cfg = load_config(config_path(DEFAULT_DB_PATH, environ))
+        if cfg.get("db_path"):
+            return str(cfg["db_path"])
+    return DEFAULT_DB_PATH
+
+
+def _cli_overrides(args: argparse.Namespace) -> dict[str, Any]:
+    """显式 CLI 参数（未给为 None，不参与覆盖），供 config.resolve 标来源。"""
+    cli = {
+        "db_path": args.db,
+        "transport": args.transport,
+        "host": args.host,
+        "port": args.port,
+    }
+    return {k: v for k, v in cli.items() if v is not None}
 
 
 def _local_ctx(namespace: str) -> RequestContext:
@@ -123,7 +163,7 @@ class MemoryTools:
         auth_store: AuthStore | None = None,
     ) -> None:
         self.service = service
-        self.db_path = db_path or os.environ.get("LM_DB_PATH", "livingmemory.db")
+        self.db_path = _resolve_db_path(db_path, use_config=False)
         self._write_lock = asyncio.Lock()
         self._ingestion: Any = None
         self._auth_store = auth_store
@@ -659,8 +699,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--db",
-        default=os.environ.get("LM_DB_PATH", "livingmemory.db"),
-        help="SQLite database path (env LM_DB_PATH)",
+        default=None,
+        help="SQLite database path (overrides env LM_DB_PATH and config)",
     )
     parser.add_argument(
         "--transport",
@@ -734,7 +774,11 @@ def _build_parser() -> argparse.ArgumentParser:
     admin_sub.add_parser("list", parents=[db_parent])
 
     setup = sub.add_parser("setup", help="首次安装向导（简易/极客）")
-    setup.add_argument("--mode", choices=("simple", "geek"), default=None)
+    # SUPPRESS default: 不覆盖顶层 --mode（同 --db 的处理），
+    # 否则 `--mode geek setup` 会被子命令默认值抹掉、环境变量反超。
+    setup.add_argument(
+        "--mode", choices=("simple", "geek"), default=argparse.SUPPRESS
+    )
     setup.add_argument(
         "--non-interactive",
         action="store_true",
@@ -766,13 +810,17 @@ def _config_main(args: argparse.Namespace) -> int:
         save_config,
     )
 
-    path = config_path(args.db)
+    # 配置文件位置按显式 --db > LM_DB_PATH > 默认定位；真正打开的库
+    # 再按同一优先级（含配置文件 db_path）解析，与服务端/admin 一致。
+    preliminary_db = _resolve_db_path(args.db, use_config=False)
+    path = config_path(preliminary_db)
     try:
         if args.command == "setup":
             ensure_config(
-                args.db,
+                preliminary_db,
                 mode=args.mode or os.environ.get("LM_MODE"),
                 interactive=not args.non_interactive and sys.stdin.isatty(),
+                cli=_cli_overrides(args),
             )
             # 已有配置时 setup 显式重跑向导
             if path.exists() and args.mode:
@@ -782,7 +830,7 @@ def _config_main(args: argparse.Namespace) -> int:
             print(f"配置文件：{path}")
             cfg = load_config(path)
             if cfg.get("transport") == "http":
-                store = AuthStore(args.db)
+                store = AuthStore(_resolve_db_path(args.db))
                 try:
                     store.create_agent("admin", "管理员")
                     store.grant("admin", "default", can_read=True, can_write=True)
@@ -798,7 +846,7 @@ def _config_main(args: argparse.Namespace) -> int:
                     )
             return 0
         if args.config_command == "show":
-            resolved = resolve(args.db)
+            resolved = resolve(preliminary_db, cli=_cli_overrides(args))
             print(f"配置文件：{path}")
             print(
                 f"模式：{MODE_LABELS[resolved['mode']['value']]}"
@@ -853,11 +901,15 @@ def main(argv: list[str] | None = None) -> int:
         return _config_main(args)
     if args.command == "admin":
         try:
+            args.db = _resolve_db_path(args.db)
             return _admin_main(args)
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-    # 首次运行向导（已有部署不打扰）+ 配置文件注入环境
+    # 首次运行向导（已有部署不打扰）+ 配置文件注入环境。
+    # 优先级统一为显式 CLI > 环境变量 > 配置文件 > 默认值：
+    # 配置文件位置按显式 --db / LM_DB_PATH / 默认定位，打开的库
+    # 用 _resolve_db_path 解析，环境变量不再回写覆盖显式 --db。
     from livingmemory.config import (
         ConfigError,
         apply_to_env,
@@ -865,14 +917,19 @@ def main(argv: list[str] | None = None) -> int:
         resolve,
     )
 
+    preliminary_db = _resolve_db_path(args.db, use_config=False)
     try:
-        ensure_config(args.db, mode=args.mode or os.environ.get("LM_MODE"))
-        apply_to_env(resolve(args.db))
+        ensure_config(
+            preliminary_db,
+            mode=args.mode or os.environ.get("LM_MODE"),
+            cli=_cli_overrides(args),
+        )
+        db_path = _resolve_db_path(args.db)
+        apply_to_env(resolve(preliminary_db, cli=_cli_overrides(args)))
     except ConfigError as exc:
         print(f"配置错误：{exc}", file=sys.stderr)
         return 2
-    if os.environ.get("LM_DB_PATH"):
-        args.db = os.environ["LM_DB_PATH"]
+    args.db = db_path
     transport = args.transport or os.environ.get("LM_TRANSPORT", "stdio")
     if transport == "streamable-http":
         transport = "http"

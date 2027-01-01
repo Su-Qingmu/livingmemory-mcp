@@ -484,8 +484,13 @@ def ensure_config(
     ask: Ask | None = None,
     confirm: Callable[[str], bool] | None = None,
     out: Callable[[str], None] = print,
+    cli: dict[str, Any] | None = None,
 ) -> Path | None:
-    """首次运行则跑向导落配置；已有部署返回 None 不打扰。"""
+    """首次运行则跑向导落配置；已有部署返回 None 不打扰。
+
+    ``cli`` 为显式命令行参数，优先级高于环境变量预设，首次落盘的
+    配置应记录显式值而不是被环境变量覆盖。
+    """
     env = os.environ if env is None else env
     if config_path(db_path, env).exists():
         return None
@@ -496,7 +501,9 @@ def ensure_config(
     path = config_path(db_path, env)
     preset = noninteractive_preset(env)
     if db_path:
-        preset.setdefault("db_path", db_path)
+        preset["db_path"] = db_path
+    if cli:
+        preset.update({k: v for k, v in cli.items() if v is not None})
     if interactive:
         values = run_wizard(
             mode, ask=ask or input, preset=preset, confirm=confirm or _confirm, out=out

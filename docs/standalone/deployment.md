@@ -259,3 +259,18 @@ CLI（docker/podman/buildah/nerdctl 均不可用），等价验证通过，
 原项目名称、logo 与封面图归原作者 lxfight 所有，独立版 UI 不使用；
 它们只出现在 README 下方复现的上游 README 段落中并已标注来源。
 上游文件本身（`logo.png`、`docs/public/images/cover-*` 等）未改动。
+
+## Embedding / 总结模型配置路径验证（2027-01-01 追加，P0）
+
+无真实 key 时用本地 mock OpenAI 兼容服务走完整产品配置路径实测
+（`tests_new/integration/test_mock_provider_config_e2e.py`）：
+`lm-config.json` → `config.resolve`（来源标注）→ `apply_to_env` →
+`LM_EMBEDDING_*`/`LM_SUMMARY_*` → `MemoryService.from_env` 向量路
+remember/vector recall/stats，以及 `IngestionWorker(env=...)`
+摄入抽取落记忆；mock 服务端核对了 `/embeddings` 与
+`/chat/completions` 的模型名与 Authorization 头。半配置
+（缺 key/model/dim）启动即报错、不静默降级；完全不配则 BM25-only。
+
+**真实模型未实测项**（需真实 key 才能验，本次未做）：真实 provider
+的模型质量与维度、限流/计费、厂商特有 payload 差异、长文本截断与
+超时重试的真实表现。配置路径本身已由 mock 端到端覆盖。

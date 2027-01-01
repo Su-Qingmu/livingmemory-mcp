@@ -38,10 +38,9 @@ unset) disables the worker: ingestion still queues durably, ``health()``
 reports ``summary="disabled"`` and ``process_pending`` defers everything,
 so enabling a model later drains the backlog instead of losing dialogue.
 
-Note on the storage single-point rule (handoff hard constraint 3): the two
-tables below are worker bookkeeping, not memory business tables, and this
-skeleton was scoped to a single new file.  When integrating, consider
-moving the SQL into ``livingmemory/storage/`` behind a port.
+Storage single-point rule (handoff hard constraint 3): all queue SQL
+lives in ``livingmemory/storage/ingestion_store.py`` (P0 move); this
+module keeps validation, extraction and memory writing only.
 """
 
 from __future__ import annotations
@@ -51,19 +50,18 @@ import hashlib
 import inspect
 import json
 import os
-import sqlite3
 import time
 import urllib.error
 import urllib.request
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Protocol
 
 from livingmemory.ports.context import AgentIdentity, RequestContext, SpaceGrant
 from livingmemory.ports.types import MemoryWrite
+from livingmemory.storage.ingestion_store import TASK_STATES, IngestionStore
 
 ENV_BASE_URL = "LM_SUMMARY_BASE_URL"
 ENV_API_KEY = "LM_SUMMARY_API_KEY"
@@ -71,35 +69,6 @@ ENV_MODEL = "LM_SUMMARY_MODEL"
 ENV_DAILY_LIMIT = "LM_SUMMARY_DAILY_LIMIT"
 ENV_TIMEOUT = "LM_SUMMARY_TIMEOUT"
 
-TASK_STATES = ("pending", "running", "done", "failed")
-
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS lm_ingestion_tasks (
-    task_id TEXT PRIMARY KEY,
-    namespace TEXT NOT NULL,
-    idempotency_key TEXT NOT NULL,
-    payload_hash TEXT NOT NULL,
-    messages_json TEXT NOT NULL,
-    session_id TEXT,
-    status TEXT NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('pending', 'running', 'done', 'failed')),
-    attempts INTEGER NOT NULL DEFAULT 0,
-    extracted_json TEXT,
-    result_json TEXT,
-    last_error TEXT,
-    deferred_reason TEXT,
-    created_at REAL NOT NULL,
-    updated_at REAL NOT NULL,
-    completed_at REAL,
-    UNIQUE (namespace, idempotency_key)
-);
-CREATE INDEX IF NOT EXISTS idx_lm_ingestion_tasks_status
-    ON lm_ingestion_tasks (status, created_at);
-CREATE TABLE IF NOT EXISTS lm_summary_usage (
-    day TEXT PRIMARY KEY,
-    calls INTEGER NOT NULL DEFAULT 0
-);
-"""
 
 _SYSTEM_PROMPT = (
     "You extract durable long-term memories from a conversation. "
@@ -408,6 +377,7 @@ class IngestionWorker:
         if running_timeout_seconds <= 0:
             raise IngestionError("running_timeout_seconds must be positive")
         self._db_path = db_path
+        self._store = IngestionStore(db_path)
         self._writer = writer
         # Explicit summarizer wins; otherwise env config; otherwise disabled.
         self._summarizer = (
@@ -431,47 +401,15 @@ class IngestionWorker:
     def enabled(self) -> bool:
         return self._summarizer is not None
 
-    # -- sqlite plumbing (short sync transactions; never held across await) --
-    @contextmanager
-    def _db(self) -> Iterator[sqlite3.Connection]:
-        # Autocommit: single statements land immediately; multi-statement
-        # critical sections use explicit BEGIN IMMEDIATE / COMMIT below.
-        conn = sqlite3.connect(self._db_path, timeout=30.0, isolation_level=None)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA busy_timeout = 30000")
-        try:
-            yield conn
-        finally:
-            conn.close()
-
-    def _ensure_schema(self, conn: sqlite3.Connection) -> None:
-        conn.executescript(_SCHEMA)
-
     async def initialize(self) -> int:
         """Create tables and recover tasks a previous process left running.
 
         Returns how many ``running`` tasks were reset to ``pending``.
         Call once at startup; safe to call again.
         """
-        now = self._clock()
-        with self._db() as conn:
-            self._ensure_schema(conn)
-            cursor = conn.execute(
-                "UPDATE lm_ingestion_tasks SET status='pending', updated_at=? "
-                "WHERE status='running'",
-                (now,),
-            )
-            recovered = cursor.rowcount
+        recovered = self._store.initialize(self._clock())
         self._initialized = True
         return recovered
-
-    def _recover_stale(self, conn: sqlite3.Connection, now: float) -> int:
-        cursor = conn.execute(
-            "UPDATE lm_ingestion_tasks SET status='pending', updated_at=? "
-            "WHERE status='running' AND updated_at < ?",
-            (now, now - self._running_timeout),
-        )
-        return cursor.rowcount
 
     # -- ingestion -----------------------------------------------------------
     async def ingest_conversation(
@@ -500,55 +438,34 @@ class IngestionWorker:
         payload_hash = hashlib.sha256(messages_json.encode("utf-8")).hexdigest()
         now = self._clock()
         task_id = uuid.uuid4().hex
-        with self._db() as conn:
-            self._ensure_schema(conn)
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT task_id, status, payload_hash FROM lm_ingestion_tasks "
-                "WHERE namespace=? AND idempotency_key=?",
-                (namespace, idempotency_key),
-            ).fetchone()
-            if row is not None:
-                conn.execute("COMMIT")
-                if row["payload_hash"] != payload_hash:
-                    raise IngestionConflictError(
-                        "idempotency_key was reused with a different conversation"
-                    )
-                return IngestReceipt(
-                    task_id=row["task_id"],
-                    namespace=namespace,
-                    status=row["status"],
-                    duplicate=True,
+        existing = self._store.queue_task(
+            task_id=task_id,
+            namespace=namespace,
+            idempotency_key=idempotency_key,
+            payload_hash=payload_hash,
+            messages_json=messages_json,
+            session_id=session_id,
+            now=now,
+        )
+        if existing is not None:
+            if existing["payload_hash"] != payload_hash:
+                raise IngestionConflictError(
+                    "idempotency_key was reused with a different conversation"
                 )
-            conn.execute(
-                "INSERT INTO lm_ingestion_tasks (task_id, namespace, "
-                "idempotency_key, payload_hash, messages_json, session_id, "
-                "status, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
-                (
-                    task_id,
-                    namespace,
-                    idempotency_key,
-                    payload_hash,
-                    messages_json,
-                    session_id,
-                    now,
-                    now,
-                ),
+            return IngestReceipt(
+                task_id=existing["task_id"],
+                namespace=namespace,
+                status=existing["status"],
+                duplicate=True,
             )
-            conn.execute("COMMIT")
         return IngestReceipt(task_id=task_id, namespace=namespace, status="pending")
 
     async def get_task(self, task_id: str) -> dict[str, Any] | None:
-        with self._db() as conn:
-            self._ensure_schema(conn)
-            row = conn.execute(
-                "SELECT * FROM lm_ingestion_tasks WHERE task_id=?", (task_id,)
-            ).fetchone()
+        row = self._store.get_task(task_id)
         return self._task_dict(row) if row is not None else None
 
     @staticmethod
-    def _task_dict(row: sqlite3.Row) -> dict[str, Any]:
+    def _task_dict(row: Mapping[str, Any]) -> dict[str, Any]:
         return {
             "task_id": row["task_id"],
             "namespace": row["namespace"],
@@ -568,76 +485,17 @@ class IngestionWorker:
     def _today(self, now: float) -> str:
         return datetime.fromtimestamp(now, tz=UTC).strftime("%Y-%m-%d")
 
-    def _calls_today(self, conn: sqlite3.Connection, now: float) -> int:
-        row = conn.execute(
-            "SELECT calls FROM lm_summary_usage WHERE day=?", (self._today(now),)
-        ).fetchone()
-        return int(row["calls"]) if row is not None else 0
-
-    def _claim_next(self, exclude: set[str], now: float) -> sqlite3.Row | None:
-        with self._db() as conn:
-            self._ensure_schema(conn)
-            self._recover_stale(conn, now)
-            conn.execute("BEGIN IMMEDIATE")
-            placeholders = ",".join("?" for _ in exclude)
-            sql = (
-                "SELECT * FROM lm_ingestion_tasks WHERE status='pending' "
-                + (f"AND task_id NOT IN ({placeholders}) " if exclude else "")
-                + "ORDER BY created_at, task_id LIMIT 1"
-            )
-            row = conn.execute(sql, tuple(exclude)).fetchone()
-            if row is None:
-                conn.execute("ROLLBACK")
-                return None
-            conn.execute(
-                "UPDATE lm_ingestion_tasks SET status='running', "
-                "attempts=attempts+1, deferred_reason=NULL, updated_at=? "
-                "WHERE task_id=? AND status='pending'",
-                (now, row["task_id"]),
-            )
-            claimed = conn.execute(
-                "SELECT * FROM lm_ingestion_tasks WHERE task_id=?",
-                (row["task_id"],),
-            ).fetchone()
-            conn.execute("COMMIT")
-            return claimed
+    def _claim_next(self, exclude: set[str], now: float) -> dict[str, Any] | None:
+        return self._store.claim_next(exclude, now, self._running_timeout)
 
     def _reserve_summary_call(self, now: float) -> bool:
         """Atomically count one summarizer call against today's limit."""
-        if self._daily_limit is None:
-            with self._db() as conn:
-                self._ensure_schema(conn)
-                conn.execute(
-                    "INSERT INTO lm_summary_usage (day, calls) VALUES (?, 1) "
-                    "ON CONFLICT(day) DO UPDATE SET calls=calls+1",
-                    (self._today(now),),
-                )
-            return True
-        with self._db() as conn:
-            self._ensure_schema(conn)
-            conn.execute("BEGIN IMMEDIATE")
-            if self._calls_today(conn, now) >= self._daily_limit:
-                conn.execute("ROLLBACK")
-                return False
-            conn.execute(
-                "INSERT INTO lm_summary_usage (day, calls) VALUES (?, 1) "
-                "ON CONFLICT(day) DO UPDATE SET calls=calls+1",
-                (self._today(now),),
-            )
-            conn.execute("COMMIT")
-            return True
+        return self._store.reserve_summary_call(self._today(now), self._daily_limit)
 
     def _update_task(self, task_id: str, now: float, **fields: Any) -> None:
-        assignments = ", ".join(f"{name}=?" for name in fields)
-        with self._db() as conn:
-            self._ensure_schema(conn)
-            conn.execute(
-                f"UPDATE lm_ingestion_tasks SET {assignments}, updated_at=? "
-                "WHERE task_id=?",
-                (*fields.values(), now, task_id),
-            )
+        self._store.update_task(task_id, now, **fields)
 
-    async def _extract(self, row: sqlite3.Row) -> list[ExtractedMemory]:
+    async def _extract(self, row: Mapping[str, Any]) -> list[ExtractedMemory]:
         if row["extracted_json"]:
             # Crash recovery: reuse the persisted extraction, no new call.
             return [
@@ -678,7 +536,7 @@ class IngestionWorker:
         )
         return entries
 
-    async def _process_one(self, row: sqlite3.Row) -> tuple[int, ...]:
+    async def _process_one(self, row: Mapping[str, Any]) -> tuple[int, ...]:
         entries = await self._extract(row)
         namespace = row["namespace"]
         ctx = self._ctx_factory(namespace)
@@ -734,15 +592,9 @@ class IngestionWorker:
         if limit < 1:
             raise IngestionError("limit must be >= 1")
         if not self.enabled:
-            with self._db() as conn:
-                self._ensure_schema(conn)
-                cursor = conn.execute(
-                    "UPDATE lm_ingestion_tasks SET "
-                    "deferred_reason='summary_disabled', updated_at=? "
-                    "WHERE status='pending'",
-                    (self._clock(),),
-                )
-                deferred = cursor.rowcount
+            deferred = self._store.mark_pending_deferred(
+                "summary_disabled", self._clock()
+            )
             return ProcessReport(deferred=deferred, summary="disabled")
 
         claimed = done = failed = deferred = 0
@@ -789,15 +641,7 @@ class IngestionWorker:
 
     async def health(self) -> dict[str, Any]:
         """Queue + summary-backend snapshot for the MCP health tool."""
-        now = self._clock()
-        with self._db() as conn:
-            self._ensure_schema(conn)
-            counts = dict.fromkeys(TASK_STATES, 0)
-            for row in conn.execute(
-                "SELECT status, COUNT(*) AS n FROM lm_ingestion_tasks GROUP BY status"
-            ):
-                counts[row["status"]] = int(row["n"])
-            calls_today = self._calls_today(conn, now)
+        counts, calls_today = self._store.health(self._today(self._clock()))
         return {
             "summary": "enabled" if self.enabled else "disabled",
             "summary_model": getattr(self._summarizer, "model", None),
@@ -805,7 +649,6 @@ class IngestionWorker:
             "summary_calls_today": calls_today,
             "ingestion_tasks": counts,
         }
-
 
 class _DailyLimitReached(Exception):
     """Internal control flow: today's summary budget is exhausted."""

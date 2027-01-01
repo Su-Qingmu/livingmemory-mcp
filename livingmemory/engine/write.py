@@ -45,6 +45,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
+from livingmemory.engine.due import extract_due
 from livingmemory.logging import logger
 from livingmemory.models.memory_atom import AtomType, MemoryAtom
 from livingmemory.ports.context import RequestContext, TxHandle
@@ -230,6 +231,40 @@ class MemoryWriter:
             )
         return metadata
 
+    def _annotate_due(
+        self,
+        metadata: dict[str, Any],
+        text: str,
+        observed_at: float | None,
+        *,
+        now: float,
+        extra: tuple[str, ...] = (),
+    ) -> None:
+        """P1: deterministic commitment extraction into metadata.
+
+        Caller-supplied ``lm_due`` wins.  Extraction failure never blocks
+        the write (annotation is best-effort orchestration metadata).
+        """
+        if self.config.get("due_extraction", True) is False:
+            return
+        if isinstance(metadata.get("lm_due"), list):
+            metadata["lm_due_scanned"] = True
+            return
+        try:
+            entries = extract_due(
+                text,
+                observed_at=observed_at,
+                now=now,
+                extra_texts=extra,
+                tz_offset_minutes=self.config.get("timezone_offset_minutes"),
+            )
+        except Exception:
+            logger.warning("[Write] 到期约定抽取失败，已跳过", exc_info=True)
+            return
+        metadata["lm_due_scanned"] = True
+        if entries:
+            metadata["lm_due"] = entries
+
     async def _index_vector(self, memory_id: int, text: str, *, enabled: bool) -> bool:
         """Index one memory in the vector index after the document commit."""
         if not enabled or self.vector_index is None:
@@ -322,6 +357,8 @@ class MemoryWriter:
             doc_id = uuid.uuid4().hex
 
         metadata = self._metadata(atom, now=now)
+        self._annotate_due(metadata, atom.text, atom.observed_at, now=now,
+                           extra=atom.key_facts)
         if key:
             metadata[_IDEMPOTENCY_META_KEY] = fingerprint
             metadata["_idempotency_key"] = str(key)
@@ -676,6 +713,13 @@ class MemoryWriter:
                 metadata.pop("graph_error", None)
             metadata_changed = True
 
+        if patch.text is not None:
+            metadata.pop("lm_due", None)
+            metadata.pop("lm_due_scanned", None)
+            self._annotate_due(
+                metadata, patch.text, doc.observed_at, now=time.time()
+            )
+            metadata_changed = True
         if metadata_changed:
             metadata["importance"] = fields.get(
                 "importance", metadata.get("importance", doc.importance)

@@ -23,10 +23,13 @@ import binascii
 import inspect
 import json
 import math
+import time
+from datetime import date, datetime, timedelta, timezone
 from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
+from livingmemory.engine.due import due_relation, has_due_intent
 from livingmemory.engine.retrieval.rrf_fusion import RRFFusion
 from livingmemory.logging import logger
 from livingmemory.ports.context import RequestContext
@@ -126,7 +129,9 @@ class MemorySearch:
         except Exception:  # pragma: no cover - defensive
             return False
 
-    async def search(self, ctx: RequestContext, spec: SearchSpec) -> SearchResult:
+    async def search(
+        self, ctx: RequestContext, spec: SearchSpec, *, now: float | None = None
+    ) -> SearchResult:
         """Run the configured retrieval stack (BM25 / vector / hybrid / recent)."""
         if (
             isinstance(spec.k, bool)
@@ -344,6 +349,9 @@ class MemorySearch:
             hits = self._fuse_routes(contributing)
 
         hits = hits[: spec.k]
+        hits = await self._surface_due(
+            spec, spaces, hits, now=now, diagnostics=diagnostics
+        )
         if spec.budget_tokens is not None:
             budget = int(spec.budget_tokens)
             kept: list[MemoryHit] = []
@@ -375,6 +383,129 @@ class MemorySearch:
             vector_status="enabled" if self.vector_enabled else "disabled",
             diagnostics=diagnostics,
         )
+
+    async def _surface_due(
+        self,
+        spec: SearchSpec,
+        spaces: tuple[str, ...],
+        hits: list[MemoryHit],
+        *,
+        now: float | None,
+        diagnostics: dict[str, Any],
+    ) -> list[MemoryHit]:
+        """P1 proactive due surfacing (orchestration, not ranking).
+
+        Commitments due today/tomorrow (in their own timezone) are placed
+        first, capped at 2, inside the existing k.  Overdue/upcoming items
+        surface only when the query shows due intent - that date gate is
+        what keeps ordinary days (no_due_control) free of reminders.
+        Explicit historical queries (time_range) never get surfacing.
+        """
+        if self.config.get("due_surfacing", True) is False:
+            return hits
+        if spec.time_range is not None:
+            return hits
+        lister = getattr(self.store, "list_due_documents", None)
+        if lister is None:
+            return hits
+        moment = time.time() if now is None else float(now)
+        intent = has_due_intent(spec.query or "")
+        today_utc = datetime.fromtimestamp(moment, tz=timezone.utc).date()
+        span_before = 8 if intent else 1
+        span_after = 8 if intent else 2
+        try:
+            docs = await lister(
+                space_ids=spaces,
+                date_from=(today_utc - timedelta(days=span_before)).isoformat(),
+                date_to=(today_utc + timedelta(days=span_after)).isoformat(),
+                limit=50,
+            )
+        except Exception:
+            logger.warning("[Search] 到期浮现查询失败，已跳过", exc_info=True)
+            return hits
+        excluded = set(spec.exclude_ids or ())
+        priority = {"due_today": 0, "due_tomorrow": 1, "overdue": 2, "upcoming": 3}
+        surfaced: list[tuple[int, str, Any, dict[str, Any], str]] = []
+        for doc in docs:
+            if doc.memory_id is None or doc.memory_id in excluded:
+                continue
+            if (
+                spec.persona_id is not None
+                and doc.persona_id is not None
+                and doc.persona_id != spec.persona_id
+            ):
+                continue
+            entries = (doc.metadata or {}).get("lm_due")
+            if not isinstance(entries, list):
+                continue
+            best: tuple[int, str, dict[str, Any], str] | None = None
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                relation = due_relation(entry, moment)
+                if relation is None:
+                    continue
+                if relation in ("overdue", "upcoming"):
+                    if not intent:
+                        continue
+                    try:
+                        delta = abs(
+                            (
+                                date.fromisoformat(str(entry["due_date"]))
+                                - today_utc
+                            ).days
+                        )
+                    except (ValueError, KeyError):
+                        continue
+                    if delta > 7:
+                        continue
+                candidate = (
+                    priority[relation],
+                    str(entry.get("due_date") or ""),
+                    entry,
+                    relation,
+                )
+                if best is None or candidate[:2] < best[:2]:
+                    best = candidate
+            if best is not None:
+                surfaced.append((best[0], best[1], doc, best[2], best[3]))
+        if not surfaced:
+            return hits
+        surfaced.sort(key=lambda item: (item[0], item[1], item[2].memory_id))
+        surfaced = surfaced[:2]
+        diagnostics["due_surfaced"] = len(surfaced)
+        by_id = {hit.memory_id: hit for hit in hits}
+        front: list[MemoryHit] = []
+        for _prio, _due, doc, entry, relation in surfaced:
+            annotation = {
+                "relation": relation,
+                "due_date": entry.get("due_date"),
+                "commitment": entry.get("commitment"),
+            }
+            existing = by_id.get(doc.memory_id)
+            if existing is not None:
+                metadata = dict(existing.metadata or {})
+                metadata["lm_due_surface"] = annotation
+                front.append(replace(existing, metadata=metadata))
+            else:
+                metadata = dict(doc.metadata or {})
+                metadata["lm_due_surface"] = annotation
+                front.append(
+                    MemoryHit(
+                        memory_id=int(doc.memory_id),
+                        text=doc.text,
+                        score=None,
+                        space_id=doc.space_id,
+                        created_at=doc.created_at,
+                        importance=doc.importance,
+                        route=None,
+                        doc_id=doc.doc_id,
+                        metadata=metadata,
+                    )
+                )
+        front_ids = {hit.memory_id for hit in front}
+        merged = front + [hit for hit in hits if hit.memory_id not in front_ids]
+        return merged[: spec.k]
 
     def _rrf_k(self) -> int:
         """The RRF constant already configured for the hybrid retriever.
@@ -656,6 +787,7 @@ class MemoryRecall:
         budget_tokens: int | None = None,
         track_access: bool = True,
         persona_id: str | None = None,
+        now: float | None = None,
     ) -> SearchResult:
         """Rank memories relevant to `query`."""
         if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= 20:
@@ -672,7 +804,7 @@ class MemoryRecall:
             cursor=cursor,
             persona_id=persona_id,
         )
-        return await self.search.search(ctx, spec)
+        return await self.search.search(ctx, spec, now=now)
 
     async def recent(
         self,

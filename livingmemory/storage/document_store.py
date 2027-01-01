@@ -1157,6 +1157,54 @@ class SQLiteDocumentStore:
         )
         return [_row_to_doc(row) for row in rows]
 
+    async def list_due_documents(
+        self,
+        *,
+        space_ids: Sequence[str],
+        date_from: str,
+        date_to: str,
+        limit: int = 50,
+    ) -> list[MemoryDoc]:
+        """Active docs whose ``metadata.lm_due`` has a due_date in range.
+
+        P1 due surfacing read path.  Date comparison is on ISO date
+        strings (lexicographic = chronological); the caller re-checks the
+        exact relation in each entry's timezone, so this is a candidate
+        pre-filter, widened by the caller to cover timezone skew.
+        """
+        self._ensure_open()
+        if not space_ids:
+            return []
+        placeholders = ",".join("?" for _ in space_ids)
+        conn = self._conn_for(None)
+        rows = await self._fetchall(
+            conn,
+            f"SELECT {_DOC_SELECT} FROM documents "
+            f"WHERE status = 'active' AND space_id IN ({placeholders}) "
+            "AND EXISTS (SELECT 1 FROM json_each("
+            "json_extract(metadata, '$.lm_due')) AS due "
+            "WHERE json_extract(due.value, '$.due_date') BETWEEN ? AND ?) "
+            "ORDER BY created_at DESC, id DESC LIMIT ?",
+            (*space_ids, date_from, date_to, int(limit)),
+        )
+        return [_row_to_doc(row) for row in rows]
+
+    async def list_without_due_annotation(
+        self, *, limit: int = 200, after_id: int = 0
+    ) -> list[MemoryDoc]:
+        """Active docs never scanned for due commitments (backfill input)."""
+        self._ensure_open()
+        conn = self._conn_for(None)
+        rows = await self._fetchall(
+            conn,
+            f"SELECT {_DOC_SELECT} FROM documents "
+            "WHERE status = 'active' AND id > ? "
+            "AND json_extract(metadata, '$.lm_due_scanned') IS NULL "
+            "ORDER BY id ASC LIMIT ?",
+            (int(after_id), int(limit)),
+        )
+        return [_row_to_doc(row) for row in rows]
+
     def iterate(
         self, query: DocumentQuery | None = None, *, batch_size: int = 500
     ) -> AsyncIterator[MemoryDoc]:

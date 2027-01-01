@@ -164,9 +164,7 @@ class VectorIndex(Protocol):
         """Delete retired generation artefacts, keeping the newest `keep` generations."""
         ...
 
-    async def stats(
-        self, *, allowed_ids: set[int] | None = None
-    ) -> VectorIndexStats:
+    async def stats(self, *, allowed_ids: set[int] | None = None) -> VectorIndexStats:
         """Index statistics.  ``allowed_ids`` restricts ``count`` to
         vectors whose memory id is in the set (grant-scoped stats, A9);
         None counts the whole index."""

@@ -56,9 +56,7 @@ async def test_confirmed_writes_survive_crash_without_close(
 
 
 @pytest.mark.asyncio
-async def test_torn_journal_tail_is_dropped_not_fatal(
-    make_index, provider, data_dir
-):
+async def test_torn_journal_tail_is_dropped_not_fatal(make_index, provider, data_dir):
     index = make_index(provider=provider)
     await index.initialize()
     await index.add([1], [basis(0)])

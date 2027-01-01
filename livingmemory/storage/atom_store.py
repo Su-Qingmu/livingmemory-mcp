@@ -264,9 +264,7 @@ async def batch_delete_by_parent(
     return deleted_count
 
 
-async def count_atoms(
-    store: Any, *, space_ids: Any = None, tx: Any = None
-) -> int:
+async def count_atoms(store: Any, *, space_ids: Any = None, tx: Any = None) -> int:
     """Return the number of atoms, optionally scoped by parent space (A9).
 
     ``space_ids=None`` counts every atom (trusted admin path); a tuple

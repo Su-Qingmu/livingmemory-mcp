@@ -61,7 +61,7 @@ from typing import Any, Protocol
 
 from livingmemory.ports.context import AgentIdentity, RequestContext, SpaceGrant
 from livingmemory.ports.types import MemoryWrite
-from livingmemory.storage.ingestion_store import TASK_STATES, IngestionStore
+from livingmemory.storage.ingestion_store import IngestionStore
 
 ENV_BASE_URL = "LM_SUMMARY_BASE_URL"
 ENV_API_KEY = "LM_SUMMARY_API_KEY"
@@ -649,6 +649,7 @@ class IngestionWorker:
             "summary_calls_today": calls_today,
             "ingestion_tasks": counts,
         }
+
 
 class _DailyLimitReached(Exception):
     """Internal control flow: today's summary budget is exhausted."""

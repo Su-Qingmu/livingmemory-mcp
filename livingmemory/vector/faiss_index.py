@@ -52,8 +52,8 @@ from livingmemory.ports.types import (
 )
 
 from .checkpoint import RebuildCheckpointFile, RebuildCursor, cursor_to_dto
-from .journal import OP_ADD, OP_REMOVE, VectorJournal, _fsync_dir
 from .generations import GenerationManager, compute_fingerprint, sanitize_error
+from .journal import OP_ADD, OP_REMOVE, VectorJournal, _fsync_dir
 
 try:
     import faiss as _faiss
@@ -309,9 +309,7 @@ class FaissVectorIndex:
 
     async def _replay_journal(self) -> None:
         """Replay confirmed-but-not-checkpointed mutations (A10)."""
-        records, good_bytes, total_bytes = await asyncio.to_thread(
-            self._journal.replay
-        )
+        records, good_bytes, total_bytes = await asyncio.to_thread(self._journal.replay)
         if total_bytes > good_bytes:
             # Torn tail from a crash mid-append: that write never
             # returned success, so dropping it is correct.
@@ -1000,17 +998,19 @@ class FaissVectorIndex:
             return None
         return await self._generations.get(None)
 
-    async def stats(
-        self, *, allowed_ids: set[int] | None = None
-    ) -> VectorIndexStats:
+    async def stats(self, *, allowed_ids: set[int] | None = None) -> VectorIndexStats:
         self._ensure_open()
         if not self._enabled:
             return VectorIndexStats(enabled=False, dimension=self._dimension, count=0)
         allowed = self._check_allowed(allowed_ids)
         meta = await self._generations.get(None)
-        persisted = meta is not None and self._active_generation is not None and (
-            os.path.exists(self._generations.final_path(self._active_generation))
-            or self._journal.size() > 0
+        persisted = (
+            meta is not None
+            and self._active_generation is not None
+            and (
+                os.path.exists(self._generations.final_path(self._active_generation))
+                or self._journal.size() > 0
+            )
         )
         count = (
             self._current_count()

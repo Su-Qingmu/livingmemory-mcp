@@ -1135,9 +1135,7 @@ async def graph_stats(
     if space_ids is None:
         nodes = await store._fetchone(conn, "SELECT COUNT(*) FROM graph_nodes", ())
         edges = await store._fetchone(conn, "SELECT COUNT(*) FROM graph_edges", ())
-        entries = await store._fetchone(
-            conn, "SELECT COUNT(*) FROM graph_entries", ()
-        )
+        entries = await store._fetchone(conn, "SELECT COUNT(*) FROM graph_entries", ())
     elif len(space_ids) == 0:
         return {"graph_nodes": 0, "graph_edges": 0, "graph_entries": 0}
     else:

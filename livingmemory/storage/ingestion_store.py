@@ -197,9 +197,7 @@ class IngestionStore:
         ).fetchone()
         return int(row["calls"]) if row is not None else 0
 
-    def reserve_summary_call(
-        self, today: str, daily_limit: int | None
-    ) -> bool:
+    def reserve_summary_call(self, today: str, daily_limit: int | None) -> bool:
         """Atomically count one summarizer call against today's limit."""
         if daily_limit is None:
             with self._db() as conn:

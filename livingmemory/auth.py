@@ -39,7 +39,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from livingmemory.ports.context import AgentIdentity, SpaceGrant
+from livingmemory.ports.context import AgentIdentity
 from livingmemory.ports.errors import (
     AuthenticationError,
     PermissionDeniedError,
@@ -91,7 +91,6 @@ def _now_iso() -> str:
 def get_current_identity() -> AgentIdentity | None:
     """Identity resolved by :class:`AuthMiddleware` for this request."""
     return _current_identity.get()
-
 
 
 class RateLimiter:

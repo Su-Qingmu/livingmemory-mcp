@@ -855,9 +855,7 @@ class FakeDocumentStore:
         entries = [
             e for e in self._graph_entries.values() if in_scope(e["source_memory_id"])
         ]
-        edges = [
-            e for e in self._graph_edges.values() if in_scope(e.source_memory_id)
-        ]
+        edges = [e for e in self._graph_edges.values() if in_scope(e.source_memory_id)]
         node_keys = {e.source_key for e in edges} | {e.target_key for e in edges}
         return {
             "graph_nodes": len(node_keys),

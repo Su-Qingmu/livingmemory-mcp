@@ -68,6 +68,7 @@ CREATE INDEX IF NOT EXISTS idx_lm_tokens_key_hash ON lm_tokens(key_hash);
 CREATE INDEX IF NOT EXISTS idx_lm_grants_agent ON lm_grants(agent_id);
 """
 
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 

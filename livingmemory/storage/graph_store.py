@@ -1120,12 +1120,61 @@ async def neighbor_node_ids(
     return [neighbor_id for _, _, neighbor_id in ranked[: max(1, limit)]]
 
 
-async def graph_stats(store: Any, *, tx: Any = None) -> dict[str, int]:
-    """Return the graph storage counts for status reporting."""
+async def graph_stats(
+    store: Any, *, space_ids: Any = None, tx: Any = None
+) -> dict[str, int]:
+    """Return the graph storage counts for status reporting.
+
+    ``space_ids=None`` counts the whole graph (trusted admin path).  A
+    tuple restricts entries/edges to those whose source document is in
+    one of those spaces, and nodes to those linked from the scoped
+    entries or endpoints of the scoped edges; an empty tuple is zeroes
+    (A9, grant-scoped stats).
+    """
     conn = _read_conn(store, tx)
-    nodes = await store._fetchone(conn, "SELECT COUNT(*) FROM graph_nodes", ())
-    edges = await store._fetchone(conn, "SELECT COUNT(*) FROM graph_edges", ())
-    entries = await store._fetchone(conn, "SELECT COUNT(*) FROM graph_entries", ())
+    if space_ids is None:
+        nodes = await store._fetchone(conn, "SELECT COUNT(*) FROM graph_nodes", ())
+        edges = await store._fetchone(conn, "SELECT COUNT(*) FROM graph_edges", ())
+        entries = await store._fetchone(
+            conn, "SELECT COUNT(*) FROM graph_entries", ()
+        )
+    elif len(space_ids) == 0:
+        return {"graph_nodes": 0, "graph_edges": 0, "graph_entries": 0}
+    else:
+        placeholders = ",".join("?" * len(space_ids))
+        params = tuple(space_ids)
+        entries = await store._fetchone(
+            conn,
+            "SELECT COUNT(*) FROM graph_entries e "
+            "JOIN documents d ON d.id = e.source_memory_id "
+            f"WHERE d.space_id IN ({placeholders})",
+            params,
+        )
+        edges = await store._fetchone(
+            conn,
+            "SELECT COUNT(*) FROM graph_edges g "
+            "JOIN documents d ON d.id = g.source_memory_id "
+            f"WHERE d.space_id IN ({placeholders})",
+            params,
+        )
+        nodes = await store._fetchone(
+            conn,
+            "SELECT COUNT(*) FROM ("
+            " SELECT en.node_id AS nid FROM graph_entry_nodes en"
+            " JOIN graph_entries e ON e.id = en.entry_id"
+            " JOIN documents d ON d.id = e.source_memory_id"
+            f" WHERE d.space_id IN ({placeholders})"
+            " UNION"
+            " SELECT g.source_node_id FROM graph_edges g"
+            " JOIN documents d ON d.id = g.source_memory_id"
+            f" WHERE d.space_id IN ({placeholders})"
+            " UNION"
+            " SELECT g.target_node_id FROM graph_edges g"
+            " JOIN documents d ON d.id = g.source_memory_id"
+            f" WHERE d.space_id IN ({placeholders})"
+            ")",
+            params * 3,
+        )
     return {
         "graph_nodes": int(nodes[0]) if nodes else 0,
         "graph_edges": int(edges[0]) if edges else 0,

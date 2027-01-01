@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import inspect
 import json
 import math
 from collections.abc import Sequence
@@ -553,21 +554,63 @@ class MemorySearch:
             next_cursor = _encode_cursor(last.created_at, int(last.memory_id))
         return MemoryPage(items=items, next_cursor=next_cursor, total=None)
 
-    async def stats(self, ctx: RequestContext | None = None) -> MemoryStats:
-        """Counts for health/diagnostics."""
-        active = await self.store.count(DocumentQuery(statuses=("active",)))
-        archived = await self.store.count(DocumentQuery(statuses=("archived",)))
-        superseded = await self.store.count(DocumentQuery(statuses=("superseded",)))
-        deleted = await self.store.count(DocumentQuery(statuses=("deleted",)))
+    async def stats(
+        self,
+        ctx: RequestContext | None = None,
+        *,
+        space_ids: Sequence[str] | None = None,
+    ) -> MemoryStats:
+        """Counts for health/diagnostics, scoped by grant (A9).
+
+        ``ctx=None`` is the trusted local admin path (whole store).  With
+        a ctx every count is restricted to readable spaces (``space_ids``
+        narrows further, each id checked); no readable space -> zeroes.
+        """
+        spaces: tuple[str, ...] | None
+        if ctx is None:
+            spaces = tuple(space_ids) if space_ids is not None else None
+        else:
+            spaces = ctx.resolve_read_spaces(space_ids)
+        if spaces is not None and len(spaces) == 0:
+            return MemoryStats(vector_enabled=self.vector_enabled)
+        active = await self.store.count(
+            DocumentQuery(space_ids=spaces, statuses=("active",))
+        )
+        archived = await self.store.count(
+            DocumentQuery(space_ids=spaces, statuses=("archived",))
+        )
+        superseded = await self.store.count(
+            DocumentQuery(space_ids=spaces, statuses=("superseded",))
+        )
+        deleted = await self.store.count(
+            DocumentQuery(space_ids=spaces, statuses=("deleted",))
+        )
         total = active + archived + superseded + deleted
         vector_enabled = self.vector_enabled
         vector_count = 0
         vector_generation = None
         if vector_enabled and self.vector_index is not None:
             try:
-                stats = await self.vector_index.stats()
-                vector_count = int(getattr(stats, "count", 0) or 0)
+                if spaces is None:
+                    stats = await self.vector_index.stats()
+                else:
+                    allowed = set(
+                        await self.store.list_document_ids(
+                            space_ids=spaces,
+                            statuses=("active", "archived", "superseded", "deleted"),
+                        )
+                    )
+                    try:
+                        stats = await self.vector_index.stats(allowed_ids=allowed)
+                    except TypeError:
+                        # Foreign index without A9 support: never leak the
+                        # global count to a scoped caller.
+                        stats = None
+                if stats is not None:
+                    vector_count = int(getattr(stats, "count", 0) or 0)
                 meta = self.vector_index.metadata()
+                if inspect.isawaitable(meta):
+                    meta = await meta
                 vector_generation = getattr(meta, "generation", None)
             except Exception:
                 logger.warning("[Search] 向量统计读取失败", exc_info=True)
@@ -575,8 +618,8 @@ class MemorySearch:
         graph_nodes = 0
         graph_entries = 0
         try:
-            atoms_total = await self.store.count_atoms()
-            graph_counts = await self.store.graph_stats()
+            atoms_total = await self.store.count_atoms(space_ids=spaces)
+            graph_counts = await self.store.graph_stats(space_ids=spaces)
             graph_nodes = int(graph_counts.get("graph_nodes", 0))
             graph_entries = int(graph_counts.get("graph_entries", 0))
         except Exception:

@@ -41,7 +41,9 @@ async def test_six_tools_flow_and_namespace_isolation(tools):
     assert [i["id"] for i in listed["items"]] == [stored["id"]]
 
     stats = await tools.stats(namespace="ns-a")
-    assert stats["documents_active"] >= 2
+    # A9: namespace-scoped; ns-b's memory is not counted here.
+    assert stats["documents_active"] == 1
+    assert stats["scope"] == "namespace"
     assert stats["health"]["vector"] == "disabled"
 
     forgotten = await tools.forget(stored["id"], namespace="ns-a")

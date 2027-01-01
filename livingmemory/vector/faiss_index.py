@@ -843,20 +843,28 @@ class FaissVectorIndex:
             return None
         return await self._generations.get(None)
 
-    async def stats(self) -> VectorIndexStats:
+    async def stats(
+        self, *, allowed_ids: set[int] | None = None
+    ) -> VectorIndexStats:
         self._ensure_open()
         if not self._enabled:
             return VectorIndexStats(enabled=False, dimension=self._dimension, count=0)
+        allowed = self._check_allowed(allowed_ids)
         meta = await self._generations.get(None)
         persisted = (
             meta is not None
             and self._active_generation is not None
             and os.path.exists(self._generations.final_path(self._active_generation))
         )
+        count = (
+            self._current_count()
+            if allowed is None
+            else len(self._index_ids() & allowed)
+        )
         return VectorIndexStats(
             enabled=True,
             dimension=self._dimension,
-            count=self._current_count(),
+            count=count,
             generation=self._active_generation,
             metadata=meta,
             index_type=_INDEX_TYPE,

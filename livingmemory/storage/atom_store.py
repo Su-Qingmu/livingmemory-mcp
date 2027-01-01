@@ -264,14 +264,30 @@ async def batch_delete_by_parent(
     return deleted_count
 
 
-async def count_atoms(store: Any, *, tx: Any = None) -> int:
-    """Return the total number of atoms.
+async def count_atoms(
+    store: Any, *, space_ids: Any = None, tx: Any = None
+) -> int:
+    """Return the number of atoms, optionally scoped by parent space (A9).
 
-    Upstream applies an adapter ownership filter here; the standalone
-    service has no adapter dimension (ADR-025 scope mapping), so the count
-    is unrestricted.
+    ``space_ids=None`` counts every atom (trusted admin path); a tuple
+    restricts to atoms whose parent document is in one of those spaces;
+    an empty tuple counts nothing (never falls back to unfiltered).
     """
-    rows = await store._fetchall(store._reader, "SELECT COUNT(*) FROM memory_atoms", ())
+    if space_ids is None:
+        rows = await store._fetchall(
+            store._reader, "SELECT COUNT(*) FROM memory_atoms", ()
+        )
+    elif len(space_ids) == 0:
+        return 0
+    else:
+        placeholders = ",".join("?" * len(space_ids))
+        rows = await store._fetchall(
+            store._reader,
+            "SELECT COUNT(*) FROM memory_atoms a "
+            "JOIN documents d ON d.id = a.parent_memory_id "
+            f"WHERE d.space_id IN ({placeholders})",
+            tuple(space_ids),
+        )
     return int(rows[0][0]) if rows else 0
 
 

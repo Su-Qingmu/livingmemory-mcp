@@ -621,9 +621,16 @@ class FakeDocumentStore:
             del self._atoms[atom_id]
         return len(doomed)
 
-    async def count_atoms(self, *, tx=None) -> int:
+    async def count_atoms(self, *, space_ids=None, tx=None) -> int:
         _require_open(self)
-        return len(self._atoms)
+        if space_ids is None:
+            return len(self._atoms)
+        return sum(
+            1
+            for atom in self._atoms.values()
+            if (doc := self._rows.get(atom.parent_memory_id)) is not None
+            and doc.space_id in space_ids
+        )
 
     async def upsert_memory_source(self, memory_id, source, *, tx=None) -> None:
         _require_open(self)
@@ -832,12 +839,30 @@ class FakeDocumentStore:
                         neighbors.append(other)
         return neighbors[:limit]
 
-    async def graph_stats(self, *, tx=None) -> dict:
+    async def graph_stats(self, *, space_ids=None, tx=None) -> dict:
         _require_open(self)
+        if space_ids is None:
+            return {
+                "graph_nodes": len(self._graph_nodes),
+                "graph_edges": len(self._graph_edges),
+                "graph_entries": len(self._graph_entries),
+            }
+
+        def in_scope(memory_id) -> bool:
+            doc = self._rows.get(memory_id)
+            return doc is not None and doc.space_id in space_ids
+
+        entries = [
+            e for e in self._graph_entries.values() if in_scope(e["source_memory_id"])
+        ]
+        edges = [
+            e for e in self._graph_edges.values() if in_scope(e.source_memory_id)
+        ]
+        node_keys = {e.source_key for e in edges} | {e.target_key for e in edges}
         return {
-            "graph_nodes": len(self._graph_nodes),
-            "graph_edges": len(self._graph_edges),
-            "graph_entries": len(self._graph_entries),
+            "graph_nodes": len(node_keys),
+            "graph_edges": len(edges),
+            "graph_entries": len(entries),
         }
 
     # -- vector scope + graph vector half (W2c batch; ADR-029 / A8) ----------

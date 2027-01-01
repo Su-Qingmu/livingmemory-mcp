@@ -66,8 +66,10 @@ async def test_stats_and_health_json(dashboard):
     stats = await dashboard.handle("GET", "/dashboard/api/stats", "namespace=ns-a")
     assert stats.status == 200
     payload = json.loads(stats.body)
-    assert payload["documents_active"] >= 2
-    assert payload["scope"] == "global"
+    # A9: counts are namespace-scoped; ns-b's memory must not be counted.
+    assert payload["documents_active"] == 1
+    assert payload["documents_total"] == 1
+    assert payload["scope"] == "namespace"
     assert isinstance(payload["graph_nodes"], int)
     assert isinstance(payload["graph_edges"], int)
     assert isinstance(payload["graph_entries"], int)

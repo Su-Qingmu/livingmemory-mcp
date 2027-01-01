@@ -209,11 +209,16 @@ class FakeVectorIndex:
     async def cleanup_generations(self, keep: int = 1) -> int:
         return 0
 
-    async def stats(self):
+    async def stats(self, *, allowed_ids=None):
+        count = (
+            len(self._vectors)
+            if allowed_ids is None
+            else len(set(self._vectors) & set(allowed_ids))
+        )
         return VectorIndexStats(
             enabled=self._enabled,
             dimension=self._dimension,
-            count=len(self._vectors),
+            count=count,
             metadata=self._generation,
         )
 

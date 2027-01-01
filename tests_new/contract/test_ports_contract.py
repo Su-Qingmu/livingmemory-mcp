@@ -160,7 +160,7 @@ def test_port_method_signatures_match_the_freeze():
                 },
                 "MemoryPage",
             ),
-            "stats": (("ctx",), {"ctx": None}, {}, "MemoryStats"),
+            "stats": (("ctx",), {"ctx": None}, {"space_ids": None}, "MemoryStats"),
         },
         WritePort: {
             "write": (
@@ -273,7 +273,7 @@ def test_port_method_signatures_match_the_freeze():
                 "list[MemoryAtom]",
             ),
             "delete_atoms_by_parent": (("parent_memory_id",), {}, {"tx": None}, "int"),
-            "count_atoms": ((), {}, {"tx": None}, "int"),
+            "count_atoms": ((), {}, {"space_ids": None, "tx": None}, "int"),
             "upsert_memory_source": (("memory_id", "source"), {}, {"tx": None}, "None"),
             "get_memory_source": (
                 ("memory_id",),
@@ -338,7 +338,7 @@ def test_port_method_signatures_match_the_freeze():
                 },
                 "list[int]",
             ),
-            "graph_stats": ((), {}, {"tx": None}, "dict[str, int]"),
+            "graph_stats": ((), {}, {"space_ids": None, "tx": None}, "dict[str, int]"),
             # A8 (W2c, ADR-029): vector scope pre-filter + graph vector half
             "list_document_ids": (
                 (),
@@ -402,7 +402,7 @@ def test_port_method_signatures_match_the_freeze():
             "checkpoint": ((), {}, {}, "RebuildCheckpoint | None"),
             "activate_generation": (("generation",), {}, {}, "None"),
             "cleanup_generations": (("keep",), {"keep": 1}, {}, "int"),
-            "stats": ((), {}, {}, "VectorIndexStats"),
+            "stats": ((), {}, {"allowed_ids": None}, "VectorIndexStats"),
             "reconcile": (
                 ("expected_ids",),
                 {},

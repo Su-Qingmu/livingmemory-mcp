@@ -148,23 +148,49 @@ class FakeSearchPort:
         next_cursor = str(start + limit) if start + limit < len(rows) else None
         return MemoryPage(items=hits, next_cursor=next_cursor, total=len(rows))
 
-    async def stats(self, ctx=None):
+    async def stats(self, ctx=None, *, space_ids=None):
         from livingmemory.ports import MemoryStats
 
+        if ctx is None:
+            spaces = tuple(space_ids) if space_ids is not None else None
+        else:
+            spaces = ctx.resolve_read_spaces(space_ids)
+        if spaces is not None and len(spaces) == 0:
+            return MemoryStats(vector_enabled=self._vector.enabled)
         total = await self._store.count(
-            DocumentQuery(statuses=("active", "archived", "superseded", "deleted"))
+            DocumentQuery(
+                space_ids=spaces,
+                statuses=("active", "archived", "superseded", "deleted"),
+            )
         )
-        active = await self._store.count(DocumentQuery(statuses=("active",)))
-        superseded = await self._store.count(DocumentQuery(statuses=("superseded",)))
-        archived = await self._store.count(DocumentQuery(statuses=("archived",)))
+        active = await self._store.count(
+            DocumentQuery(space_ids=spaces, statuses=("active",))
+        )
+        superseded = await self._store.count(
+            DocumentQuery(space_ids=spaces, statuses=("superseded",))
+        )
+        archived = await self._store.count(
+            DocumentQuery(space_ids=spaces, statuses=("archived",))
+        )
+        if spaces is None:
+            vector_count = len(self._vector._vectors)
+        else:
+            allowed = set(
+                await self._store.list_document_ids(
+                    space_ids=spaces,
+                    statuses=("active", "archived", "superseded", "deleted"),
+                )
+            )
+            vector_count = len(set(self._vector._vectors) & allowed)
         return MemoryStats(
             documents_total=total,
             documents_active=active,
             documents_archived=archived,
             documents_superseded=superseded,
+            atoms_total=await self._store.count_atoms(space_ids=spaces),
             vector_enabled=self._vector.enabled,
             vector_generation=self._generation_id(),
-            vector_count=len(self._vector._vectors),
+            vector_count=vector_count,
         )
 
     def _generation_id(self):

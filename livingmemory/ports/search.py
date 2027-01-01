@@ -65,6 +65,19 @@ class SearchPort(Protocol):
         """Cursor-paginated listing, newest first; limit 1..100."""
         ...
 
-    async def stats(self, ctx: RequestContext | None = None) -> MemoryStats:
-        """Counts for health/diagnostics.  ctx=None is the trusted local admin path."""
+    async def stats(
+        self,
+        ctx: RequestContext | None = None,
+        *,
+        space_ids: Sequence[str] | None = None,
+    ) -> MemoryStats:
+        """Counts for health/diagnostics, scoped by grant (A9).
+
+        ``ctx=None`` is the trusted local admin path and counts the whole
+        store.  With a ctx, every count (documents / atoms / graph /
+        vectors) is restricted to the spaces the caller may read;
+        ``space_ids`` narrows further and each id must be readable
+        (PermissionDeniedError otherwise).  A caller with no readable
+        space gets zeroes, never global counts.
+        """
         ...

@@ -365,9 +365,16 @@ class MemoryTools:
         ctx: RequestContext | None = None,
     ) -> dict[str, Any]:
         ctx, space = self._resolve(ctx, namespace, write=False)
-        stats = await self.service.search.stats(ctx)
+        # Counts are scoped to the requested namespace (A9): a token
+        # granted several spaces still only sees this namespace's totals.
+        stats = await self.service.search.stats(ctx, space_ids=(space,))
         health = await self.service.health()
-        out = {"namespace": space, **asdict(stats), "health": health}
+        out = {
+            "namespace": space,
+            "scope": "namespace",
+            **asdict(stats),
+            "health": health,
+        }
         if self.multi_agent:
             out["multi_agent"] = {"enabled": True, **policy_summary()}
         return out

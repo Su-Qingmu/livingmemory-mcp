@@ -192,19 +192,22 @@ class DashboardApp:
         return namespace
 
     async def _stats_payload(self, namespace: str) -> dict[str, Any]:
-        stats = await self.service.search.stats(_ctx(namespace))
+        # Grant-scoped counts (A9): only this namespace is counted, so
+        # the dashboard never leaks other namespaces' totals.
+        stats = await self.service.search.stats(
+            _ctx(namespace), space_ids=(namespace,)
+        )
         graph_edges: int | None = None
         graph_stats = getattr(self.service.store, "graph_stats", None)
         if graph_stats is not None:
             try:
-                counts = await graph_stats()
+                counts = await graph_stats(space_ids=(namespace,))
                 graph_edges = int(counts.get("graph_edges", 0))
             except Exception:
                 graph_edges = None
         return {
             "namespace": namespace,
-            # stats() counts the whole store; it is not namespace-scoped.
-            "scope": "global",
+            "scope": "namespace",
             "documents_total": stats.documents_total,
             "documents_active": stats.documents_active,
             "documents_archived": stats.documents_archived,

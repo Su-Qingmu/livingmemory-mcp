@@ -1726,10 +1726,15 @@ class SQLiteDocumentStore:
         self._ensure_open()
         return await _atom_store.delete_by_parent(self, parent_memory_id, tx=tx)
 
-    async def count_atoms(self, *, tx: TxHandle | None = None) -> int:
-        """Total number of atoms."""
+    async def count_atoms(
+        self,
+        *,
+        space_ids: Sequence[str] | None = None,
+        tx: TxHandle | None = None,
+    ) -> int:
+        """Number of atoms, optionally scoped by parent space (A9)."""
         self._ensure_open()
-        return await _atom_store.count_atoms(self, tx=tx)
+        return await _atom_store.count_atoms(self, space_ids=space_ids, tx=tx)
 
     async def upsert_memory_source(
         self,
@@ -1894,10 +1899,15 @@ class SQLiteDocumentStore:
             tx=tx,
         )
 
-    async def graph_stats(self, *, tx: TxHandle | None = None) -> dict[str, int]:
-        """Counts of graph nodes / edges / entries (ADR-027)."""
+    async def graph_stats(
+        self,
+        *,
+        space_ids: Sequence[str] | None = None,
+        tx: TxHandle | None = None,
+    ) -> dict[str, int]:
+        """Counts of graph nodes / edges / entries (ADR-027, scoped A9)."""
         self._ensure_open()
-        return await _graph_store.graph_stats(self, tx=tx)
+        return await _graph_store.graph_stats(self, space_ids=space_ids, tx=tx)
 
     # -- vector scope + graph vector half (W2c batch; ADR-029 / A8) ----------
     async def list_document_ids(

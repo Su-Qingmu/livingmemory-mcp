@@ -355,8 +355,14 @@ class DocumentStore(Protocol):
         """Delete the atoms of one memory document (rows deleted)."""
         ...
 
-    async def count_atoms(self, *, tx: TxHandle | None = None) -> int:
-        """Total number of atoms."""
+    async def count_atoms(
+        self,
+        *,
+        space_ids: Sequence[str] | None = None,
+        tx: TxHandle | None = None,
+    ) -> int:
+        """Number of atoms; ``space_ids`` restricts to atoms whose parent
+        document lives in one of those spaces (empty tuple = 0, A9)."""
         ...
 
     async def upsert_memory_source(
@@ -497,8 +503,15 @@ class DocumentStore(Protocol):
         """Nodes adjacent through visible edges (scope/persona/status)."""
         ...
 
-    async def graph_stats(self, *, tx: TxHandle | None = None) -> dict[str, int]:
-        """Counts of graph nodes / edges / entries."""
+    async def graph_stats(
+        self,
+        *,
+        space_ids: Sequence[str] | None = None,
+        tx: TxHandle | None = None,
+    ) -> dict[str, int]:
+        """Counts of graph nodes / edges / entries.  ``space_ids``
+        restricts entries/edges to source documents in those spaces and
+        nodes to those reachable from them (empty tuple = zeroes, A9)."""
         ...
 
     # -- vector scope + graph vector half (W2c batch; ADR-029 / A8) ----------

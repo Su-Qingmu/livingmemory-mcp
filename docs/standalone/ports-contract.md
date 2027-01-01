@@ -263,3 +263,24 @@ DocumentStore.initialize() → DocumentStore.migrate() → VectorIndex.initializ
 2. **scope 口径**：`space_ids` 为 None 表示不过滤，单值为 `= ?`，多值为 `IN (...)`（与 A7 一致）；图谱侧 scope 列仍承载 `space_id`（ADR-027）。引擎层把空 space 元组解释为「无可读空间」并短路返回空，不调用端口做无过滤检索。
 3. **事务规则**：与既有端口一致 —— `tx=None` 自带一个事务，`tx=<handle>` 并入调用方事务且不自行提交/回滚。图向量索引本身在事务外（提交后补做，失败不回滚文档，`vector_doc_id` 保持 NULL 由关键词腿兜底）。
 4. **所有权**：实现落在 `livingmemory/storage/{document_store,graph_store}.py`，`DocumentStore` 仅做委托；引擎层只调用端口方法，不出现 SQL。签名快照与 fake 已同步（`tests_new/contract/`）。
+## 16. 冻结修订 A9：stats 按 grant 收口（2027-01-01，P0 产品化）
+
+与 §10–§15 并行生效，**不覆盖**上文。背景：`SearchPort.stats(ctx)` 此前忽略 ctx，
+文档/原子/图谱/向量计数均为全库全局值，任一 namespace 的调用方都能看到其他
+空间的总数（计数侧信息泄露）。工具层虽有 grant 检查，计数本身未过滤。
+
+1. **签名扩展（只增可选参数，旧调用兼容）**：
+
+| 方法 | 新签名 | 语义 |
+| --- | --- | --- |
+| `SearchPort.stats` | `(ctx=None, *, space_ids=None) -> MemoryStats` | `ctx=None` 为可信本地管理路径，计全库；带 ctx 时全部计数只限可读空间，`space_ids` 进一步收窄且逐个校验可读（不可读 → PermissionDeniedError）；无可读空间 → 全零，绝不回退全局 |
+| `DocumentStore.count_atoms` | `(*, space_ids=None, tx=None) -> int` | 按父文档 `space_id` 过滤；空元组 = 0 |
+| `DocumentStore.graph_stats` | `(*, space_ids=None, tx=None) -> dict[str, int]` | entries/edges 按源文档空间过滤，nodes 取 scoped entries 链接节点与 scoped edges 端点的并集；空元组 = 全零 |
+| `VectorIndex.stats` | `(*, allowed_ids=None) -> VectorIndexStats` | `count` 只计 `allowed_ids` 内的向量；None 计全索引 |
+
+2. **调用方口径**：MCP `stats` 工具与 Dashboard `/api/stats` 均传
+   `space_ids=(namespace,)`，返回新增 `scope: "namespace"`（原 Dashboard 的
+   `scope: "global"` 已随本次收口变更）。引擎对不支持 `allowed_ids` 的外部
+   向量实现不回退全局计数，scoped 时报 0。
+3. **所有权**：SQL 仍只在 `livingmemory/storage/**`；签名快照与 fake 已同步
+   （`tests_new/contract/`），隔离测试在 `tests_new/engine/test_stats_scoping.py`。

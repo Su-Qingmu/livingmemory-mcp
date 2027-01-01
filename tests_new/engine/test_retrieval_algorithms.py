@@ -63,8 +63,10 @@ class FakeVectorIndex:
     ):
         return {"rebuilt": len(source)}
 
-    async def stats(self):
-        return SimpleNamespace(count=len(self._hits))
+    async def stats(self, *, allowed_ids=None):
+        ids = {hit.memory_id for hit in self._hits}
+        count = len(ids) if allowed_ids is None else len(ids & set(allowed_ids))
+        return SimpleNamespace(count=count)
 
     def metadata(self):
         return SimpleNamespace(generation=7)

@@ -98,3 +98,48 @@ AstrBot（MCP 配置页填 URL 与请求头示意）：
 - 旧记忆无标签时按所在 space 猜域、敏感级按 internal；kind 缺省 note，跨域默认不可见（保守）。
 - 角色靠 admin CLI 建号时指定，Agent 不能自改；grants 模板只影响建号时发放，之后改策略用 admin grant 逐项调整。
 - 跨域召回先取回再过滤，候选池放大 4 倍（上限 20），极端情况下跨域命中可能被同域结果挤出 top-k。
+
+## 本地模拟验证（2027-01-01 追加，P2）
+
+`scripts/verify_multi_agent_boundary.py` 在单机模拟三机共用一个
+服务（两 code + 一 chat，独立 token/工具实例，身份经 token 解析），
+23 项边界检查：双机原文互通、聊天隔离、secret 跨域不可见、
+投影脱敏与字段白名单、namespace 直探不绕过、跨域写/删拒绝、
+跨域审计不含内容、token 吊销/伪造。运行：
+`python scripts/verify_multi_agent_boundary.py`（`--json` 出机器
+可读结果，任一失败 exit 1）。测试见
+`tests_new/mcp/test_multi_agent_simulation.py`（含真实 HTTP 三
+token 路径）。
+
+**未真机**：以上只验证服务端边界逻辑，不验证 ZeroTier 网络
+本身。下面清单未执行前，不要声称三机真机已通。
+
+## 真机验证清单（待执行）
+
+前置：三台主机加入同一 ZeroTier 私有网络并逐台授权成员；
+服务端放常开的那台，数据库只在服务端一份。
+
+1. 服务端启动：`LM_MULTI_AGENT=1 python -m livingmemory.mcp_server
+   --db /data/memory.db --transport http --host <ZeroTier网段IP>
+   --port 8000`（只绑 ZeroTier IP，不绑 0.0.0.0、不做公网映射）。
+2. 服务端建三 Agent 并发 token（命令见上文「启用与建 Agent」），
+   token 只经安全渠道分发到对应主机，不进聊天/邮件明文。
+3. 服务端先跑 `python scripts/verify_multi_agent_boundary.py`
+   确认边界逻辑 23/23。
+4. 每台客户端配 MCP HTTP + 各自 Bearer token（配置示例见上文），
+   分别验证：`GET /health` 带 token 200、无 token 401。
+5. code 机 A 写一条 progress（带 title/summary），code 机 B
+   recall 应见原文；chat 机 recall 应只见投影、无原文尾巴。
+6. chat 机写一条 person + 一条闲聊 note；code 机 recall 应见
+   人物投影、看不到闲聊流水。
+7. 任一机写一条 secret，另两机 recall 应完全不可见（含
+   shared 域 secret）。
+8. chat 机尝试 remember 到 code namespace 应被拒（403）；
+   Dashboard 用 chat token 写 code 应 403、写 chat 应成功。
+9. 服务端查 Dashboard `/dashboard/api/cross-audit`（极客模式
+   入口）：应有跨域投影记录且不含记忆内容。
+10. 吊销一个 token 后该机请求应立即 401；重新发 token 恢复。
+11. 断网/重启一台客户端后重连 recall 正常；服务端重启后三机
+    均可恢复（数据库单份在服务端）。
+12. 全部通过后把日期、ZeroTier 网络 ID（可打码）、三机框架
+    版本与结果回填本节，并同步 `p2-report.md` §2。

@@ -54,3 +54,25 @@
   API 200。
 - 编辑不提供 metadata 原始 JSON 编辑（极客也只给白名单字段），
   避免绕过域/敏感级标签；改标签仍走 MCP/admin 路径。
+
+## 2. 三机 ZeroTier 边界本地模拟验证
+
+- 可重复运行脚本 `scripts/verify_multi_agent_boundary.py`
+  （`--json` / `--db` 可选，失败 exit 1）：单机模拟三台主机共用
+  一个服务——code-alpha / code-beta（code）+ chat-gamma（chat），
+  各自独立 token、独立 MemoryTools 实例，身份经
+  `AuthStore.resolve_sync` 从 token 解析（与 HTTP AuthMiddleware
+  同一路径），模板 `code-pair-chat-isolated`。23 项检查全过：
+  代码双机原文互通、chat 只得进度投影且实现细节不可见、闲聊流水
+  code 侧不可见、secret（code/chat/shared 三种）跨域不可见、
+  shared 原文三方互通、直接指定对方 namespace 不绕过投影、
+  投影字段白名单+标题/摘要截断、跨域写/删被 grant 拒绝且数据
+  未动、跨域审计有投影记录且不含内容、token 吊销即失效、
+  伪造 token 被拒。示例全部虚构。
+- 测试 `tests_new/mcp/test_multi_agent_simulation.py` 3 项：
+  脚本场景全过、CLI 连跑两次可重复、真实 HTTP（uvicorn）三
+  token 走 MCP remember/recall（双机原文、chat 投影）+ Dashboard
+  同 token 写权限（chat 写 code 403、写 chat 201、无 token 401）。
+- **未真机**：ZeroTier 网络本身（成员授权、隧道加密、防火墙、
+  跨机延迟/断线重连、三台真实框架客户端配置）未验证。真机步骤
+  清单见 `multi-agent-beta.md` 追加节，照单执行后把结果回填。

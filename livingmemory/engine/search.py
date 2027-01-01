@@ -36,6 +36,7 @@ from livingmemory.engine.aggregate import (
 )
 from livingmemory.engine.due import due_relation, has_due_intent
 from livingmemory.engine.evidence import compress_text, estimate_tokens
+from livingmemory.engine.premise import annotate_premise
 from livingmemory.engine.retrieval.rrf_fusion import RRFFusion
 from livingmemory.logging import logger
 from livingmemory.ports.context import RequestContext
@@ -361,6 +362,10 @@ class MemorySearch:
         hits = await self._surface_due(
             spec, spaces, hits, now=now, diagnostics=diagnostics
         )
+        if self.config.get("premise_annotation", True) is not False:
+            hits, premise_flags = annotate_premise(spec.query or "", hits)
+            if premise_flags:
+                diagnostics["premise_flags"] = premise_flags
         hits = self._compress_evidence(spec, hits, diagnostics=diagnostics)
         if spec.budget_tokens is not None:
             budget = int(spec.budget_tokens)

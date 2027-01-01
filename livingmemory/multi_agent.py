@@ -220,6 +220,19 @@ def project_hit(hit: Any) -> dict[str, Any]:
     }
 
 
+def hit_annotations(hit: Any) -> list[dict[str, Any]]:
+    """P1 annotations (due surfacing / premise flags) for presentation."""
+    meta = hit.metadata or {}
+    annotations: list[dict[str, Any]] = []
+    due = meta.get("lm_due_surface")
+    if isinstance(due, dict):
+        annotations.append({"kind": "due_surface", **due})
+    premise = meta.get("lm_premise")
+    if isinstance(premise, list):
+        annotations.extend(item for item in premise if isinstance(item, dict))
+    return annotations
+
+
 def full_hit(hit: Any) -> dict[str, Any]:
     labels = memory_labels(hit)
     return {
@@ -235,6 +248,7 @@ def full_hit(hit: Any) -> dict[str, Any]:
         "kind": labels["kind"],
         "source_agent": labels["source_agent"] or None,
         "projected": False,
+        "annotations": hit_annotations(hit),
         "metadata": hit.metadata,
     }
 

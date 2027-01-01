@@ -1,4 +1,6 @@
-"""Read-only dashboard: list / stats / recall diagnostic / escaping.
+"""Dashboard read paths: list / stats / recall / graph / escaping.
+
+Write paths live in test_dashboard_edit.py.  Example data is fictional.
 
 License: AGPL-3.0.  Source: https://github.com/Su-Qingmu/livingmemory-mcp
 """
@@ -26,7 +28,7 @@ async def dashboard(tmp_path):
     )
     await svc.initialize()
     tools = MemoryTools(svc)
-    await tools.remember(f"苏清沐喜欢故宫配色 {XSS}", namespace="ns-a")
+    await tools.remember(f"阿青喜欢星野书店的窗边座位 {XSS}", namespace="ns-a")
     await tools.remember("另一空间的秘密记忆", namespace="ns-b")
     try:
         yield create_dashboard_app(svc)
@@ -43,12 +45,17 @@ async def test_page_lists_only_requested_namespace(dashboard):
     response = await dashboard.handle("GET", "/dashboard", "namespace=ns-a")
     assert response.status == 200
     body = _body(response)
-    assert "故宫配色" in body
+    assert "星野书店" in body
     assert "秘密记忆" not in body
-    assert "Health" in body
-    assert "graph_nodes" in body
-    assert "graph_edges" in body
-    assert "graph_entries" in body
+    # Simple mode (default) shows common fields only: no health table.
+    assert "Health" not in body
+    assert "图谱视图" in body
+    geek = await dashboard.handle("GET", "/dashboard", "namespace=ns-a&mode=geek")
+    geek_body = _body(geek)
+    assert "Health" in geek_body
+    assert "graph_nodes" in geek_body
+    assert "graph_edges" in geek_body
+    assert "graph_entries" in geek_body
 
 
 @pytest.mark.asyncio
@@ -91,7 +98,9 @@ async def test_memories_json_is_namespace_scoped(dashboard):
 
 @pytest.mark.asyncio
 async def test_recall_diagnostic_shows_hits_and_route(dashboard):
-    query = urlencode({"namespace": "ns-a", "q": "故宫配色", "route": "bm25"})
+    query = urlencode(
+        {"namespace": "ns-a", "q": "星野书店", "route": "bm25", "mode": "geek"}
+    )
     response = await dashboard.handle("GET", "/api/recall", query)
     assert response.status == 200
     payload = json.loads(response.body)
@@ -101,17 +110,27 @@ async def test_recall_diagnostic_shows_hits_and_route(dashboard):
     assert payload["vector_status"] == "disabled"
 
     page = await dashboard.handle("GET", "/", query)
-    assert "召回诊断结果" in _body(page)
+    assert "搜索结果" in _body(page)
     assert "route=bm25" in _body(page)
     assert "route_stats" in _body(page)
 
 
 @pytest.mark.asyncio
-async def test_read_only_methods_and_bad_params(dashboard):
-    for method in ("POST", "PUT", "DELETE", "PATCH"):
+async def test_write_methods_and_bad_params(dashboard):
+    for method in ("PUT", "DELETE", "PATCH"):
         response = await dashboard.handle(method, "/dashboard")
         assert response.status == 405
-        assert ("allow", "GET, HEAD") in response.headers
+        assert ("allow", "GET, HEAD, POST") in response.headers
+    # No identity provider and no authorize_write hook: writes denied
+    # by default, never assumed from read access.
+    denied = await dashboard.handle(
+        "POST",
+        "/api/memories",
+        "",
+        b'{"namespace": "ns-a", "text": "x"}',
+        "application/json",
+    )
+    assert denied.status == 403
 
     bad_route = await dashboard.handle(
         "GET", "/api/recall", "namespace=ns-a&q=x&route=nope"

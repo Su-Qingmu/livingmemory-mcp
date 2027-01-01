@@ -274,3 +274,12 @@ remember/vector recall/stats，以及 `IngestionWorker(env=...)`
 **真实模型未实测项**（需真实 key 才能验，本次未做）：真实 provider
 的模型质量与维度、限流/计费、厂商特有 payload 差异、长文本截断与
 超时重试的真实表现。配置路径本身已由 mock 端到端覆盖。
+
+## Dashboard 可编辑版（2027-01-01 追加，P2）
+
+上文「Dashboard 只读」口径已被 P2 取代：Dashboard 现可编辑
+（增删改/搜索/图谱，简易/极客双模式），挂在 HTTP app 的
+AuthMiddleware 内侧，写权限按 token 的 namespace grant
+（`can_write`）校验，删除/归档/批量需二次确认口令。
+细节与限制见 `p2-report.md` §1。Dashboard 本身仍不做鉴权，
+必须与 HTTP 面其余部分共用 token/反代门，不要裸绑公网。

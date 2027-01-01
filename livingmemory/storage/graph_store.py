@@ -1266,6 +1266,7 @@ async def list_vector_entries(
 
 
 __all__ = [
+    "graph_snapshot",
     "store_graph_structure",
     "delete_graph_for_memory",
     "search_entries_by_fts",
@@ -1276,3 +1277,106 @@ __all__ = [
     "update_entry_vector_doc_ids",
     "list_vector_entries",
 ]
+
+
+async def graph_snapshot(
+    store: Any,
+    *,
+    space_ids: Sequence[str] | None = None,
+    limit: int = 100,
+    statuses: Sequence[str] = ("active",),
+    tx: Any = None,
+) -> dict[str, Any]:
+    """Scoped node/edge snapshot for the dashboard graph view (P2).
+
+    Scope is decided by the source document's ``space_id`` (the
+    authoritative column), never by client input alone: callers pass the
+    grant-checked spaces.  ``space_ids=()`` is an empty snapshot, not an
+    unscoped one.  Only edges whose source document status is in
+    ``statuses`` are returned; nodes are the endpoints of those edges
+    plus nodes linked from in-scope graph entries.
+    """
+    limit = max(1, min(int(limit), 500))
+    if space_ids is not None and len(space_ids) == 0:
+        return {"nodes": [], "edges": []}
+    conn = _read_conn(store, tx)
+    clauses = ["g.status = 'active'"]
+    params: list[Any] = []
+    if space_ids is not None:
+        placeholders = ",".join("?" * len(space_ids))
+        clauses.append(f"d.space_id IN ({placeholders})")
+        params.extend(space_ids)
+    status_list = list(statuses) or ["active"]
+    placeholders = ",".join("?" * len(status_list))
+    clauses.append(f"d.status IN ({placeholders})")
+    params.extend(status_list)
+    edge_rows = await store._fetchall(
+        conn,
+        "SELECT g.id, g.source_node_id, g.target_node_id, g.relation_type,"
+        " g.weight, g.confidence, g.source_memory_id FROM graph_edges g"
+        " JOIN documents d ON d.id = g.source_memory_id WHERE "
+        + " AND ".join(clauses)
+        + " ORDER BY g.weight DESC, g.id ASC LIMIT ?",
+        [*params, limit],
+    )
+    edges = [
+        {
+            "id": int(row[0]),
+            "source": int(row[1]),
+            "target": int(row[2]),
+            "relation": str(row[3] or ""),
+            "weight": float(row[4] or 0.0),
+            "confidence": float(row[5] or 0.0),
+            "source_memory_id": int(row[6]),
+        }
+        for row in edge_rows
+    ]
+    node_ids = sorted({e["source"] for e in edges} | {e["target"] for e in edges})
+    # Entry-linked nodes (entities without an edge yet) fill the rest.
+    entry_clauses: list[str] = []
+    entry_params: list[Any] = []
+    if space_ids is not None:
+        placeholders = ",".join("?" * len(space_ids))
+        entry_clauses.append(f"d.space_id IN ({placeholders})")
+        entry_params.extend(space_ids)
+    placeholders = ",".join("?" * len(status_list))
+    entry_clauses.append(f"d.status IN ({placeholders})")
+    entry_params.extend(status_list)
+    entry_rows = await store._fetchall(
+        conn,
+        "SELECT DISTINCT en.node_id FROM graph_entry_nodes en"
+        " JOIN graph_entries e ON e.id = en.entry_id"
+        " JOIN documents d ON d.id = e.source_memory_id WHERE "
+        + " AND ".join(entry_clauses)
+        + " ORDER BY en.node_id ASC LIMIT ?",
+        [*entry_params, limit],
+    )
+    for row in entry_rows:
+        if int(row[0]) not in node_ids:
+            node_ids.append(int(row[0]))
+    node_ids = node_ids[:limit]
+    if not node_ids:
+        return {"nodes": [], "edges": edges}
+    placeholders = ",".join("?" * len(node_ids))
+    node_rows = await store._fetchall(
+        conn,
+        "SELECT id, node_type, node_value, canonical_value FROM graph_nodes"
+        f" WHERE id IN ({placeholders}) ORDER BY id ASC",
+        node_ids,
+    )
+    degree: dict[int, int] = {}
+    for edge in edges:
+        degree[edge["source"]] = degree.get(edge["source"], 0) + 1
+        degree[edge["target"]] = degree.get(edge["target"], 0) + 1
+    nodes = [
+        {
+            "id": int(row[0]),
+            "type": str(row[1] or ""),
+            "label": str(row[2] or row[3] or ""),
+            "degree": degree.get(int(row[0]), 0),
+        }
+        for row in node_rows
+    ]
+    visible = {node["id"] for node in nodes}
+    edges = [e for e in edges if e["source"] in visible and e["target"] in visible]
+    return {"nodes": nodes, "edges": edges}

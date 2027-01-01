@@ -1981,6 +1981,20 @@ class SQLiteDocumentStore:
             tx=tx,
         )
 
+    async def graph_snapshot(
+        self,
+        *,
+        space_ids: Sequence[str] | None = None,
+        limit: int = 100,
+        statuses: Sequence[str] = ("active",),
+        tx: TxHandle | None = None,
+    ) -> dict[str, Any]:
+        """Scoped graph node/edge snapshot for the dashboard (P2)."""
+        self._ensure_open()
+        return await _graph_store.graph_snapshot(
+            self, space_ids=space_ids, limit=limit, statuses=statuses, tx=tx
+        )
+
     async def graph_stats(
         self,
         *,

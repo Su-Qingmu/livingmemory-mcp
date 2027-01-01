@@ -520,17 +520,23 @@ def build_http_app(
 
     setup_app = SetupApp(tools.db_path)
 
-    def _authorize(namespace: str) -> bool:
-        identity = get_current_identity()
-        return identity is not None and any(
-            g.space_id == namespace and g.can_read for g in identity.grants
-        )
+    # Dashboard (P2 editable): the AuthMiddleware-resolved identity is
+    # the authorization truth — reads need can_read, writes can_write,
+    # per namespace, checked in the dashboard and again in the engine.
+    # Default simple/geek mode follows lm-config.json when present.
+    default_mode = "simple"
+    try:
+        from livingmemory.config import config_path, load_config
 
+        default_mode = load_config(config_path(tools.db_path)).get("mode", "simple")
+    except Exception:
+        default_mode = "simple"
     dashboard = create_dashboard_app(
         tools.service,
         mount_path="/dashboard",
-        authorize=_authorize,
+        identity_provider=get_current_identity,
         db_path=tools.db_path,
+        default_mode=default_mode if default_mode in ("simple", "geek") else "simple",
     )
 
     async def _router(scope: Any, receive: Any, send: Any) -> None:

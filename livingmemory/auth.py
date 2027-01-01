@@ -300,6 +300,22 @@ class AuthMiddleware:
             body += message.get("body", b"")
             if not message.get("more_body"):
                 break
+        path = str(scope.get("path", ""))
+        if (
+            path == "/dashboard"
+            or path.startswith("/dashboard/")
+            or path
+            in (
+                "/setup",
+                "/settings",
+            )
+        ):
+            # Dashboard/settings are not MCP tools/call, so the grant
+            # check below never sees them; the dashboard enforces
+            # per-namespace grants itself, and rate limits apply here
+            # (writes for POST, reads otherwise).
+            self.rate_limiter.check(identity, write=scope.get("method") == "POST")
+            info["action"] = f"{scope.get('method', '')} {path}"
         if scope.get("method") != "POST" or not body:
             return body, f"{scope.get('method', '')} {scope.get('path', '')}", None
         try:

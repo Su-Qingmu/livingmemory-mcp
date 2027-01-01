@@ -29,6 +29,11 @@ from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any
 
+from livingmemory.engine.aggregate import (
+    MAX_ENTITY_QUERIES,
+    extract_entities,
+    has_aggregate_intent,
+)
 from livingmemory.engine.due import due_relation, has_due_intent
 from livingmemory.engine.evidence import compress_text, estimate_tokens
 from livingmemory.engine.retrieval.rrf_fusion import RRFFusion
@@ -349,6 +354,9 @@ class MemorySearch:
         else:
             hits = self._fuse_routes(contributing)
 
+        hits = await self._expand_aggregate(
+            ctx, spec, spaces, hits, statuses=statuses, diagnostics=diagnostics
+        )
         hits = hits[: spec.k]
         hits = await self._surface_due(
             spec, spaces, hits, now=now, diagnostics=diagnostics
@@ -385,6 +393,101 @@ class MemorySearch:
             vector_status="enabled" if self.vector_enabled else "disabled",
             diagnostics=diagnostics,
         )
+
+    async def _expand_aggregate(
+        self,
+        ctx: RequestContext,
+        spec: SearchSpec,
+        spaces: tuple[str, ...],
+        hits: list[MemoryHit],
+        *,
+        statuses: tuple[str, ...],
+        diagnostics: dict[str, Any],
+    ) -> list[MemoryHit]:
+        """P1 aggregate second hop: first-hop entities -> more evidence.
+
+        Bounded (<=3 entity queries, second-hop hits must contain the
+        entity verbatim) and k-neutral: the caller truncates to spec.k
+        afterwards.  Merge keeps the top half of the first hop, then
+        second-hop evidence, then the first-hop tail.
+        """
+        if self.config.get("aggregate_expansion", True) is False:
+            return hits
+        if not has_aggregate_intent(spec.query or "") or len(hits) < 2:
+            return hits
+        first = hits[: spec.k]
+        entities = extract_entities(first, spec.query or "")
+        if not entities:
+            return hits
+        known = {hit.memory_id for hit in hits}
+        excluded = set(spec.exclude_ids or ())
+        second: list[MemoryHit] = []
+        used_entities: list[str] = []
+        for entity in entities[:MAX_ENTITY_QUERIES]:
+            if len(second) >= spec.k:
+                break
+            try:
+                results = await self.bm25_retriever.search(
+                    ctx,
+                    entity,
+                    limit=spec.k,
+                    space_ids=spaces,
+                    persona_id=spec.persona_id,
+                    statuses=statuses,
+                )
+            except Exception:
+                logger.warning("[Search] aggregate 二跳失败，已跳过", exc_info=True)
+                break
+            added_for_entity = 0
+            for item in results:
+                if item.doc_id in known or item.doc_id in excluded:
+                    continue
+                if entity not in (item.content or ""):
+                    continue  # noise gate: entity must appear verbatim
+                known.add(item.doc_id)
+                metadata = dict(item.metadata)
+                metadata["lm_aggregate"] = {"hop": 2, "entity": entity}
+                second.append(
+                    MemoryHit(
+                        memory_id=item.doc_id,
+                        text=item.content,
+                        score=item.score,
+                        route="bm25",
+                        metadata=metadata,
+                    )
+                )
+                added_for_entity += 1
+                if len(second) >= spec.k:
+                    break
+            if added_for_entity:
+                used_entities.append(entity)
+        if not second:
+            return hits
+        # Hydrate space/time for second-hop hits like the main routes.
+        doc_map = {
+            doc.memory_id: doc
+            for doc in await self.store.get_many(
+                [hit.memory_id for hit in second]
+            )
+            if doc.memory_id is not None
+        }
+        second = [
+            replace(
+                hit,
+                space_id=doc_map[hit.memory_id].space_id,
+                created_at=doc_map[hit.memory_id].created_at,
+                importance=doc_map[hit.memory_id].importance,
+                doc_id=doc_map[hit.memory_id].doc_id,
+            )
+            for hit in second
+            if hit.memory_id in doc_map
+        ]
+        diagnostics["aggregate_expansion"] = {
+            "entities": used_entities,
+            "added": len(second),
+        }
+        keep_head = max(1, (spec.k + 1) // 2)
+        return first[:keep_head] + second + first[keep_head:] + hits[spec.k :]
 
     def _compress_evidence(
         self,

@@ -5,10 +5,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 import pytest
-
 from livingmemory.engine.due import due_relation, extract_due
 from livingmemory.ports.types import MemoryWrite
-from tests_new.engine.conftest import make_ctx
+
+from .conftest import make_ctx
 
 TZ8 = timezone(timedelta(hours=8))
 # Anchor: 2026-09-01 22:41 +08:00 (a Tuesday).

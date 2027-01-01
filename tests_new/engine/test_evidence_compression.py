@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import pytest
-
 from livingmemory.engine.evidence import compress_text
 from livingmemory.ports.types import MemoryWrite
-from tests_new.engine.conftest import make_ctx
+
+from .conftest import make_ctx
 
 FILLER = "今天天气不错，风也挺舒服的，出门走了一圈，心情还可以。"
 LONG = (

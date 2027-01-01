@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import pytest
-
 from livingmemory.engine.aggregate import extract_entities, has_aggregate_intent
 from livingmemory.ports.types import MemoryHit, MemoryWrite
-from tests_new.engine.conftest import make_ctx
+
+from .conftest import make_ctx
 
 
 def test_intent_detection():

@@ -9,6 +9,10 @@ omit =
     tests/*
     scripts/*
     docs/*
+    # M1: standalone service package + its test tree are measured by the
+    # standalone job (tests_new/), never by the plugin coverage gate.
+    livingmemory/*
+    tests_new/*
 
 [report]
 fail_under = 84

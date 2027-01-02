@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="LivingMemory MCP">
+  <!-- LivingMemory MCP standalone placeholder logo.
+       Original geometric mark drawn for this fork (2027-01-01, P0):
+       three memory nodes linked inside a rounded square.  Not derived
+       from the upstream plugin logo/cover art, which remain the
+       upstream author's.  Licensed AGPL-3.0 with the rest of the fork. -->
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#1f6f5b"/>
+  <g stroke="#ffffff" stroke-width="3" stroke-linecap="round">
+    <line x1="22" y1="42" x2="32" y2="24"/>
+    <line x1="32" y1="24" x2="44" y2="40"/>
+    <line x1="22" y1="42" x2="44" y2="40"/>
+  </g>
+  <g fill="#ffffff">
+    <circle cx="32" cy="24" r="5"/>
+    <circle cx="22" cy="42" r="5"/>
+    <circle cx="44" cy="40" r="5"/>
+  </g>
+</svg>
